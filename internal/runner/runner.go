@@ -197,6 +197,7 @@ func StartPanel(parent context.Context, runID string, spec domain.Command, vars 
 			n, rerr := pr.Read(buf)
 			if n > 0 {
 				chunk := strings.ReplaceAll(string(buf[:n]), "\r\n", "\n")
+				chunk = strings.ReplaceAll(chunk, "\r", "\n")
 				events <- PanelEvent{
 					RunID: runID,
 					Chunk: chunk,

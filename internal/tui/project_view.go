@@ -88,19 +88,21 @@ type ProjectView struct {
 	readmeVP        viewport.Model
 	readmeCachePath string
 	readmeCacheMod  time.Time
+	readmeCacheSize int64
 	readmeCacheW    int
 	readmeCacheBody string
 
 	// File explorer state
-	curDir       string
-	entries      []projects.FileEntry
-	fileCursor   int
-	fileOffset   int
-	showHidden   bool
-	previewOpen  bool
-	previewPath  string
-	previewVP    viewport.Model
-	previewTitle string
+	curDir        string
+	entries       []projects.FileEntry
+	fileCursor    int
+	fileOffset    int
+	showHidden    bool
+	showHiddenSet bool
+	previewOpen   bool
+	previewPath   string
+	previewVP     viewport.Model
+	previewTitle  string
 
 	// Commands & Links cursors
 	cmdCursor  int
@@ -126,12 +128,13 @@ func NewProjectView() ProjectView {
 func (pv *ProjectView) SetSize(w, h int) {
 	pv.width = w
 	pv.height = h
-	innerW := max(12, w-6)
+	innerW := max(12, w-4)
+	vpH := max(1, h-7) // 2 border lines + 4 header lines + 1 preview/readme sub-header line
 	pv.previewVP.SetWidth(innerW)
-	pv.previewVP.SetHeight(max(4, h-9))
-	pv.readmeVP.SetWidth(max(16, w-4))
-	pv.readmeVP.SetHeight(max(4, h-8))
-	if pv.readmePath != "" && pv.readmeCacheW != max(16, w-4) {
+	pv.previewVP.SetHeight(vpH)
+	pv.readmeVP.SetWidth(innerW)
+	pv.readmeVP.SetHeight(vpH)
+	if pv.readmePath != "" && pv.readmeCacheW != innerW {
 		pv.renderReadme(false)
 	}
 }
@@ -160,13 +163,21 @@ func (pv *ProjectView) OpenReadme() {
 
 func (pv *ProjectView) SetProject(p *domain.Project, rt domain.ProjectRuntime, globals []domain.Command, linkedNotes []graph.Node, showHidden bool) {
 	sameProj := pv.project != nil && p != nil && pv.project.ID == p.ID
-	pv.project = p
+	samePath := pv.runtime.ExpandedPath == rt.ExpandedPath
+	if p != nil {
+		pCopy := *p
+		pv.project = &pCopy
+	} else {
+		pv.project = nil
+	}
 	pv.runtime = rt
 	pv.globalCommands = globals
 	pv.linkedNotes = linkedNotes
-	pv.showHidden = showHidden
+	if !pv.showHiddenSet {
+		pv.showHidden = showHidden
+	}
 
-	if p == nil {
+	if pv.project == nil {
 		pv.ovRows = nil
 		pv.entries = nil
 		pv.curDir = ""
@@ -175,20 +186,24 @@ func (pv *ProjectView) SetProject(p *domain.Project, rt domain.ProjectRuntime, g
 		return
 	}
 
-	if !sameProj {
+	if !sameProj || !samePath {
 		pv.curDir = rt.ExpandedPath
 		pv.fileCursor = 0
 		pv.fileOffset = 0
+		pv.previewOpen = false
+	}
+	if !sameProj {
 		pv.ovCursor = 0
 		pv.ovOffset = 0
 		pv.cmdCursor = 0
+		pv.cmdOffset = 0
 		pv.linkCursor = 0
-		pv.previewOpen = false
+		pv.linkOffset = 0
 	}
 	if pv.curDir == "" {
 		pv.curDir = rt.ExpandedPath
 	}
-	pv.refreshReadme(!sameProj)
+	pv.refreshReadme(!sameProj || !samePath)
 	pv.refreshOverview()
 	pv.refreshFiles()
 }
@@ -261,8 +276,12 @@ func (pv *ProjectView) renderReadme(resetScroll bool) {
 		pv.readmeVP.SetContent("Erro ao ler README: " + err.Error())
 		return
 	}
-	innerW := max(20, pv.width-4)
-	if pv.readmeCachePath == pv.readmePath && pv.readmeCacheMod.Equal(info.ModTime()) && pv.readmeCacheW == innerW && pv.readmeCacheBody != "" {
+	innerW := max(12, pv.width-4)
+	if pv.readmeCachePath == pv.readmePath &&
+		pv.readmeCacheMod.Equal(info.ModTime()) &&
+		pv.readmeCacheSize == info.Size() &&
+		pv.readmeCacheW == innerW &&
+		pv.readmeCacheBody != "" {
 		pv.readmeVP.SetContent(pv.readmeCacheBody)
 		if resetScroll {
 			pv.readmeVP.GotoTop()
@@ -300,6 +319,7 @@ func (pv *ProjectView) renderReadme(resetScroll bool) {
 
 	pv.readmeCachePath = pv.readmePath
 	pv.readmeCacheMod = info.ModTime()
+	pv.readmeCacheSize = info.Size()
 	pv.readmeCacheW = innerW
 	pv.readmeCacheBody = rendered
 	pv.readmeVP.SetContent(rendered)
@@ -450,6 +470,12 @@ func (pv *ProjectView) Update(msg tea.KeyPressMsg) ProjectViewAction {
 		case "pgup", "ctrl+u":
 			pv.previewVP.HalfPageUp()
 			return ProjectViewAction{}
+		case "g", "home":
+			pv.previewVP.GotoTop()
+			return ProjectViewAction{}
+		case "G", "end":
+			pv.previewVP.GotoBottom()
+			return ProjectViewAction{}
 		}
 	}
 
@@ -490,7 +516,9 @@ func (pv *ProjectView) updateReadme(msg tea.KeyPressMsg) ProjectViewAction {
 		pv.readmeVP.HalfPageDown()
 	case "pgup", "ctrl+u":
 		pv.readmeVP.HalfPageUp()
-	case "G":
+	case "g", "home":
+		pv.readmeVP.GotoTop()
+	case "G", "end":
 		pv.readmeVP.GotoBottom()
 	case "o":
 		if pv.readmePath != "" {
@@ -569,6 +597,7 @@ func (pv *ProjectView) updateFiles(msg tea.KeyPressMsg) ProjectViewAction {
 		}
 	case "f":
 		pv.showHidden = !pv.showHidden
+		pv.showHiddenSet = true
 		pv.refreshFiles()
 	case "o":
 		return ProjectViewAction{OpenExternal: true, SelectedFilePath: pv.SelectedFile()}
@@ -583,7 +612,7 @@ func (pv *ProjectView) updateFiles(msg tea.KeyPressMsg) ProjectViewAction {
 	case "backspace", "h", "left":
 		if pv.curDir != pv.runtime.ExpandedPath {
 			parent := filepath.Dir(pv.curDir)
-			if strings.HasPrefix(parent, pv.runtime.ExpandedPath) {
+			if isWithinDir(parent, pv.runtime.ExpandedPath) {
 				pv.curDir = parent
 				pv.fileCursor = 0
 				pv.fileOffset = 0
@@ -782,6 +811,7 @@ func (pv *ProjectView) renderOverview(styles Styles, w, h int) string {
 	}
 
 	avail := max(1, h-1)
+	pv.ovOffset = clampInt(pv.ovOffset, 0, max(0, len(pv.ovRows)-avail))
 	if pv.ovCursor < pv.ovOffset {
 		pv.ovOffset = pv.ovCursor
 	}
@@ -869,6 +899,7 @@ func (pv *ProjectView) renderFiles(styles Styles, w, h int) string {
 	}
 
 	avail := max(1, h-2)
+	pv.fileOffset = clampInt(pv.fileOffset, 0, max(0, len(pv.entries)-avail))
 	if pv.fileCursor < pv.fileOffset {
 		pv.fileOffset = pv.fileCursor
 	}
@@ -908,6 +939,7 @@ func (pv *ProjectView) renderCommands(styles Styles, w, h int) string {
 		return styles.ItemMuted.Render("Nenhum comando configurado. Pressione [a] para adicionar.")
 	}
 	avail := max(1, h-1)
+	pv.cmdOffset = clampInt(pv.cmdOffset, 0, max(0, len(cmds)-avail))
 	if pv.cmdCursor < pv.cmdOffset {
 		pv.cmdOffset = pv.cmdCursor
 	}
@@ -946,6 +978,7 @@ func (pv *ProjectView) renderLinks(styles Styles, w, h int) string {
 		return styles.ItemMuted.Render("Nenhum link cadastrado neste projeto. Pressione [a] para adicionar.")
 	}
 	avail := max(1, h-1)
+	pv.linkOffset = clampInt(pv.linkOffset, 0, max(0, len(pv.project.Links)-avail))
 	if pv.linkCursor < pv.linkOffset {
 		pv.linkOffset = pv.linkCursor
 	}
@@ -973,4 +1006,15 @@ func (pv *ProjectView) renderLinks(styles Styles, w, h int) string {
 	}
 	lines = append(lines, styles.ItemMuted.Render(Truncate("Enter/o abrir · [a] adicionar link · [d] remover · [m] aba", w)))
 	return strings.Join(lines, "\n")
+}
+
+func isWithinDir(target, root string) bool {
+	if target == "" || root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
 }

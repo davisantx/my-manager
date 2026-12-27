@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/davisantx/my-manager/internal/graph"
 )
@@ -160,20 +161,21 @@ func GraphPalette() graph.RenderPalette {
 	}
 }
 
-// Truncate trims text by rune count to fit within max columns.
-func Truncate(s string, max int) string {
-	if max <= 0 {
+// Truncate trims text by terminal display width while preserving ANSI escape sequences.
+func Truncate(s string, maxWidth int) string {
+	if maxWidth <= 0 {
 		return ""
 	}
+	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
-	rs := []rune(s)
-	if len(rs) <= max {
+	s = strings.ReplaceAll(s, "\r", " ")
+	if ansi.StringWidth(s) <= maxWidth {
 		return s
 	}
-	if max == 1 {
+	if maxWidth == 1 {
 		return "…"
 	}
-	return string(rs[:max-1]) + "…"
+	return ansi.Truncate(s, maxWidth, "…")
 }
 
 func clampInt(v, lo, hi int) int {

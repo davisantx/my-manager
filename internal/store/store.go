@@ -442,6 +442,31 @@ func (s *Store) AddNoteSource(src domain.NoteSource) error {
 	return s.Save()
 }
 
+// CoversNotePath reports whether an existing NoteSource already indexes notePath.
+func (s *Store) CoversNotePath(notePath string) bool {
+	target := CanonicalPath(notePath)
+	if target == "" {
+		return false
+	}
+	for _, src := range s.Config.NoteSources {
+		srcCanon := CanonicalPath(src.Path)
+		if srcCanon == "" {
+			continue
+		}
+		if srcCanon == target {
+			return true
+		}
+		rel, err := filepath.Rel(srcCanon, target)
+		if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			continue
+		}
+		if src.Recursive || filepath.Dir(target) == srcCanon {
+			return true
+		}
+	}
+	return false
+}
+
 // RemoveNoteSource removes a note source reference by path.
 func (s *Store) RemoveNoteSource(path string) error {
 	targetCanon := CanonicalPath(path)
@@ -515,7 +540,8 @@ func (s *Store) AddNoteLink(notePath string, link domain.Link) error {
 }
 
 // RemoveNoteLink removes a sidecar link from a note by URL/label match.
-func (s *Store) RemoveNoteLink(notePath string, link domain.Link) error {
+// Returns removed=false if the link was not stored in workspace sidecar metadata (e.g. defined in frontmatter).
+func (s *Store) RemoveNoteLink(notePath string, link domain.Link) (bool, error) {
 	meta := s.GetNoteMeta(notePath)
 	out := make([]domain.Link, 0, len(meta.Links))
 	removed := false
@@ -526,9 +552,12 @@ func (s *Store) RemoveNoteLink(notePath string, link domain.Link) error {
 		}
 		out = append(out, existing)
 	}
+	if !removed {
+		return false, nil
+	}
 	meta.Links = out
 	s.setNoteMeta(notePath, meta)
-	return s.Save()
+	return true, s.Save()
 }
 
 func cleanLink(l domain.Link) domain.Link {
@@ -586,11 +615,16 @@ func (s *Store) AddNoteCommand(notePath string, cmd domain.Command) error {
 }
 
 // RemoveNoteCommand removes a sidecar command from a note by ID.
-func (s *Store) RemoveNoteCommand(notePath, cmdID string) error {
+// Returns removed=false if the command was not stored in workspace sidecar metadata (e.g. defined in frontmatter).
+func (s *Store) RemoveNoteCommand(notePath, cmdID string) (bool, error) {
 	meta := s.GetNoteMeta(notePath)
-	meta.Commands = filterCommands(meta.Commands, cmdID)
+	filtered := filterCommands(meta.Commands, cmdID)
+	if len(filtered) == len(meta.Commands) {
+		return false, nil
+	}
+	meta.Commands = filtered
 	s.setNoteMeta(notePath, meta)
-	return s.Save()
+	return true, s.Save()
 }
 
 // AddGlobalCommand adds a global command available across matching scopes.

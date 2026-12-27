@@ -80,6 +80,9 @@ type Modal struct {
 	// Confirm mode state
 	confirmTag  string
 	confirmData any
+
+	// Help scroll state
+	helpOffset int
 }
 
 func NewModal() Modal {
@@ -205,6 +208,7 @@ func (m *Modal) OpenHelp() {
 	m.Title = "Atalhos — my-manager (my)"
 	m.Subtitle = ""
 	m.ErrMsg = ""
+	m.helpOffset = 0
 }
 
 func (m *Modal) OpenConfirm(title, subtitle, tag string, data any) {
@@ -260,9 +264,18 @@ func (m *Modal) Update(msg tea.Msg) (ModalResult, tea.Cmd) {
 
 	switch m.Kind {
 	case ModalHelp:
-		if isKey && (kp.String() == "?" || kp.String() == "q" || kp.String() == "enter") {
-			m.Close()
-			return ModalResult{Closed: true, Kind: ModalHelp}, nil
+		if isKey {
+			switch kp.String() {
+			case "?", "q", "enter":
+				m.Close()
+				return ModalResult{Closed: true, Kind: ModalHelp}, nil
+			case "j", "down":
+				m.helpOffset++
+			case "k", "up":
+				if m.helpOffset > 0 {
+					m.helpOffset--
+				}
+			}
 		}
 		return ModalResult{}, nil
 
@@ -296,12 +309,12 @@ func (m *Modal) Update(msg tea.Msg) (ModalResult, tea.Cmd) {
 func (m *Modal) updatePicker(msg tea.Msg, kp tea.KeyPressMsg, isKey bool) (ModalResult, tea.Cmd) {
 	if isKey {
 		switch kp.String() {
-		case "down", "ctrl+n", "ctrl+j":
+		case "down", "tab", "ctrl+n", "ctrl+j":
 			if len(m.filtered) > 0 {
 				m.cursor = clampInt(m.cursor+1, 0, len(m.filtered)-1)
 			}
 			return ModalResult{}, nil
-		case "up", "ctrl+p", "ctrl+k":
+		case "up", "shift+tab", "ctrl+p", "ctrl+k":
 			if len(m.filtered) > 0 {
 				m.cursor = clampInt(m.cursor-1, 0, len(m.filtered)-1)
 			}
@@ -359,6 +372,7 @@ func (m *Modal) updateForm(msg tea.Msg, kp tea.KeyPressMsg, isKey bool) (ModalRe
 				} else {
 					f.optIdx = (f.optIdx + 1) % len(f.options)
 				}
+				m.ErrMsg = ""
 				return ModalResult{}, nil
 			}
 		case "enter":
@@ -373,9 +387,13 @@ func (m *Modal) updateForm(msg tea.Msg, kp tea.KeyPressMsg, isKey bool) (ModalRe
 
 	f := &m.fields[m.focusIdx]
 	if len(f.options) == 0 {
+		prev := f.input.Value()
 		var cmd tea.Cmd
 		f.input, cmd = f.input.Update(msg)
-		m.refreshAutoPlaceholders()
+		if f.input.Value() != prev {
+			m.ErrMsg = ""
+			m.refreshAutoPlaceholders()
+		}
 		return ModalResult{}, cmd
 	}
 	return ModalResult{}, nil
@@ -401,40 +419,69 @@ func (m *Modal) View(styles Styles, termW, termH int) string {
 	if !m.Active() {
 		return ""
 	}
-	boxW := min(max(44, termW-12), 72)
-	innerW := boxW - 6
+	boxW := min(max(36, termW-8), 72)
+	if boxW > termW {
+		boxW = max(24, termW)
+	}
+	innerW := max(18, boxW-6)
 
 	var body string
 	switch m.Kind {
 	case ModalHelp:
+		pairs := HelpSections()
+		maxRows := max(4, termH-10)
+		maxOff := max(0, len(pairs)-maxRows)
+		m.helpOffset = clampInt(m.helpOffset, 0, maxOff)
+		end := min(len(pairs), m.helpOffset+maxRows)
+
 		var lines []string
-		lines = append(lines, styles.ModalTitle.Render(m.Title), "")
-		for _, pair := range HelpSections() {
+		lines = append(lines, styles.ModalTitle.Render(Truncate(m.Title, innerW)), "")
+		for _, pair := range pairs[m.helpOffset:end] {
 			lines = append(lines, fmt.Sprintf("%s  %s",
 				styles.BadgeNote.Width(16).Render(pair[0]),
-				styles.ItemNormal.Render(Truncate(pair[1], innerW-18)),
+				styles.ItemNormal.Render(Truncate(pair[1], max(8, innerW-18))),
 			))
 		}
-		lines = append(lines, "", styles.ItemMuted.Render("Pressione Esc ou ? para fechar"))
+		footer := "Pressione Esc ou ? para fechar"
+		if maxOff > 0 {
+			footer = "j/k rolar · Esc ou ? para fechar"
+		}
+		lines = append(lines, "", styles.ItemMuted.Render(Truncate(footer, innerW)))
 		body = strings.Join(lines, "\n")
 
 	case ModalConfirm:
 		body = lipgloss.JoinVertical(lipgloss.Left,
-			styles.ModalTitle.Render(m.Title),
+			styles.ModalTitle.Render(Truncate(m.Title, innerW)),
 			"",
 			styles.ItemNormal.Render(m.Subtitle),
 			"",
-			styles.ToastWarnOrInfo().Render("[Enter / s] Confirmar    [Esc / n] Cancelar"),
+			styles.ToastWarnOrInfo().Render(Truncate("[Enter / s] Confirmar    [Esc / n] Cancelar", innerW)),
 		)
 
 	case ModalCommandPalette, ModalGlobalSearch, ModalContextAdd, ModalLinkRelation:
-		body = m.renderPicker(styles, innerW, min(14, max(6, termH-12)))
+		m.filterInput.SetWidth(max(14, innerW-4))
+		body = m.renderPicker(styles, innerW, min(14, max(4, termH-12)))
 
 	default:
-		body = m.renderForm(styles, innerW)
+		inputW := max(14, innerW-6)
+		for i := range m.fields {
+			if len(m.fields[i].options) == 0 {
+				m.fields[i].input.SetWidth(inputW)
+			}
+		}
+		padV := 2 // top+bottom padding of ModalBox
+		if termH <= 22 {
+			padV = 0
+		}
+		maxBodyH := max(6, termH-2-padV)
+		body = m.renderForm(styles, innerW, maxBodyH)
 	}
 
-	card := styles.ModalBox.Width(boxW).Render(body)
+	boxStyle := styles.ModalBox.Width(boxW)
+	if termH <= 22 {
+		boxStyle = boxStyle.Padding(0, 2)
+	}
+	card := boxStyle.Render(body)
 	return lipgloss.Place(termW, termH, lipgloss.Center, lipgloss.Center, card)
 }
 
@@ -483,18 +530,44 @@ func (m *Modal) renderPicker(styles Styles, w, maxRows int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *Modal) renderForm(styles Styles, w int) string {
-	lines := []string{styles.ModalTitle.Render(m.Title)}
+func (m *Modal) renderForm(styles Styles, w, maxBodyH int) string {
+	headerLines := []string{styles.ModalTitle.Render(Truncate(m.Title, w))}
 	if m.Subtitle != "" {
-		lines = append(lines, styles.ItemMuted.Render(Truncate(m.Subtitle, w)))
+		headerLines = append(headerLines, styles.ItemMuted.Render(Truncate(m.Subtitle, w)))
 	}
-	lines = append(lines, "")
 
-	for i, f := range m.fields {
+	footerLines := []string{}
+	if m.ErrMsg != "" {
+		footerLines = append(footerLines, styles.ToastErr.Render(Truncate("Erro: "+m.ErrMsg, w)))
+	}
+	footerLines = append(footerLines, styles.ItemMuted.Render(Truncate("Tab próximo · Enter confirmar · Ctrl+S salvar · Esc cancelar", w)))
+
+	// Choose spacious (3 lines/field) vs compact (2 lines/field) depending on terminal height.
+	spaciousNeed := len(headerLines) + 1 + len(m.fields)*3 + len(footerLines)
+	compact := spaciousNeed > maxBodyH
+	linesPerField := 3
+	if compact {
+		linesPerField = 2
+	} else {
+		headerLines = append(headerLines, "")
+	}
+
+	availForFields := max(linesPerField, maxBodyH-len(headerLines)-len(footerLines))
+	maxVisibleFields := max(1, availForFields/linesPerField)
+
+	startIdx := 0
+	if len(m.fields) > maxVisibleFields {
+		startIdx = clampInt(m.focusIdx-maxVisibleFields/2, 0, len(m.fields)-maxVisibleFields)
+	}
+	endIdx := min(len(m.fields), startIdx+maxVisibleFields)
+
+	lines := append([]string(nil), headerLines...)
+	for i := startIdx; i < endIdx; i++ {
+		f := m.fields[i]
 		isFocus := i == m.focusIdx
-		lbl := styles.ItemMuted.Render(f.label)
+		lbl := styles.ItemMuted.Render(Truncate(f.label, w))
 		if isFocus {
-			lbl = styles.BadgeNote.Render("▸ " + f.label)
+			lbl = styles.BadgeNote.Render(Truncate("▸ "+f.label, w))
 		}
 		lines = append(lines, lbl)
 		if len(f.options) > 0 {
@@ -508,18 +581,17 @@ func (m *Modal) renderForm(styles Styles, w int) string {
 			}
 			hint := ""
 			if isFocus {
-				hint = "  " + styles.ItemMuted.Render("(←/→ alternar)")
+				hint = "  " + styles.ItemMuted.Render("(←/→)")
 			}
-			lines = append(lines, "  "+strings.Join(parts, " ")+hint)
+			lines = append(lines, Truncate("  "+strings.Join(parts, " ")+hint, w))
 		} else {
-			lines = append(lines, "  "+f.input.View())
+			lines = append(lines, Truncate("  "+f.input.View(), w))
 		}
-		lines = append(lines, "")
+		if !compact {
+			lines = append(lines, "")
+		}
 	}
 
-	if m.ErrMsg != "" {
-		lines = append(lines, styles.ToastErr.Render("Erro: "+m.ErrMsg), "")
-	}
-	lines = append(lines, styles.ItemMuted.Render("Tab próximo campo · Enter confirmar · Ctrl+S salvar · Esc cancelar"))
+	lines = append(lines, footerLines...)
 	return strings.Join(lines, "\n")
 }

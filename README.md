@@ -65,7 +65,7 @@ Os mesmos **6 verbos** (`a`, `d`, `e`, `o`, `m`, `f`) funcionam de forma consist
 | **`e`** | Editar metadados do projeto | Editar nota no editor embutido (`Ctrl+S` salva, `Esc` sai) | — | — |
 | **`o`** | Abrir externo (Zed no projeto/arquivo, ou link no navegador) | Abrir externo (Zed na nota, ou link no navegador) | Abrir nó focado no Zed | — |
 | **`m` / `M`** | Alternar sub-aba (`Overview → README → Arquivos → Comandos → Links`) | Alternar modo (`Preview ↔ Metadados`) | Alternar modo (`Global ↔ Local`) | Alternar tamanho (`Normal ↔ Expandido`) |
-| **`f`** | Em Arquivos: alternar arquivos ocultos | Na Sidebar: alternar árvore de Relações | Alternar Projetos no grafo | — |
+| **`f`** | Em Arquivos: alternar arquivos ocultos | Na Sidebar: alternar árvore de Relações | Ciclar filtro (`Todos` · `Conectados` · `Só Notas`) | — |
 
 ### Navegação Global
 

@@ -363,7 +363,13 @@ func (g *Graph) NoteProjects(notePath string) []Node {
 
 // Filtered returns a copy of the graph optionally excluding project nodes.
 func (g *Graph) Filtered(includeProjects bool) *Graph {
-	if includeProjects {
+	return g.FilteredWithOptions(includeProjects, true)
+}
+
+// FilteredWithOptions returns a copy of the graph filtering projects and/or isolated (orphan) nodes.
+// If hiding orphans would leave the graph completely empty, all nodes are kept so the view stays useful.
+func (g *Graph) FilteredWithOptions(includeProjects, includeOrphans bool) *Graph {
+	if includeProjects && includeOrphans {
 		return g
 	}
 	sub := &Graph{
@@ -372,7 +378,7 @@ func (g *Graph) Filtered(includeProjects bool) *Graph {
 		incoming: make(map[string][]Edge),
 	}
 	for id, n := range g.nodes {
-		if n.Kind == NodeProject {
+		if !includeProjects && n.Kind == NodeProject {
 			continue
 		}
 		sub.nodes[id] = n
@@ -389,7 +395,44 @@ func (g *Graph) Filtered(includeProjects bool) *Graph {
 		sub.incoming[e.To] = append(sub.incoming[e.To], e)
 	}
 	sub.finalize()
+
+	if !includeOrphans && len(sub.edges) > 0 {
+		connected := &Graph{
+			nodes:    make(map[string]Node),
+			outgoing: make(map[string][]Edge),
+			incoming: make(map[string][]Edge),
+		}
+		for id, n := range sub.nodes {
+			if n.Degree > 0 {
+				connected.nodes[id] = n
+			}
+		}
+		for _, e := range sub.edges {
+			if _, ok1 := connected.nodes[e.From]; !ok1 {
+				continue
+			}
+			if _, ok2 := connected.nodes[e.To]; !ok2 {
+				continue
+			}
+			connected.edges = append(connected.edges, e)
+			connected.outgoing[e.From] = append(connected.outgoing[e.From], e)
+			connected.incoming[e.To] = append(connected.incoming[e.To], e)
+		}
+		connected.finalize()
+		return connected
+	}
 	return sub
+}
+
+// OrphanCount returns how many nodes currently have zero edges.
+func (g *Graph) OrphanCount() int {
+	count := 0
+	for _, n := range g.nodes {
+		if n.Degree == 0 {
+			count++
+		}
+	}
+	return count
 }
 
 // Subgraph extracts the local neighborhood around centerID up to maxDepth hops.

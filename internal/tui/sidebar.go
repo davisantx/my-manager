@@ -112,6 +112,7 @@ func (s *Sidebar) SetData(projs []domain.Project, rts map[string]domain.ProjectR
 
 func (s *Sidebar) SetActiveNote(noteID string) {
 	s.activeNoteID = noteID
+	s.expandAncestors(s.noteRoots, noteID)
 	s.rebuildNoteRows()
 	for i, row := range s.noteRows {
 		if row.kind == rowTreeNote && row.noteID == noteID {
@@ -119,6 +120,30 @@ func (s *Sidebar) SetActiveNote(noteID string) {
 			break
 		}
 	}
+}
+
+func (s *Sidebar) expandAncestors(nodes []*notes.TreeNode, noteID string) bool {
+	for _, n := range nodes {
+		if !n.IsDir && n.NoteID == noteID {
+			return true
+		}
+		if n.IsDir && s.expandAncestors(n.Children, noteID) {
+			s.expandedDirs[n.Path] = true
+			return true
+		}
+	}
+	return false
+}
+
+func stripMarkdownExt(name string) string {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".markdown") {
+		return name[:len(name)-len(".markdown")]
+	}
+	if strings.HasSuffix(lower, ".md") {
+		return name[:len(name)-len(".md")]
+	}
+	return name
 }
 
 func (s *Sidebar) SelectProjectByID(id string) {
@@ -160,7 +185,7 @@ func (s *Sidebar) rebuildNoteRows() {
 				rows = append(rows, noteSidebarRow{
 					kind:   rowTreeNote,
 					depth:  depth,
-					label:  strings.TrimSuffix(n.Name, ".md"),
+					label:  stripMarkdownExt(n.Name),
 					key:    n.Path,
 					noteID: n.NoteID,
 					nodeID: graph.NoteNodeID(n.NoteID),
@@ -388,6 +413,8 @@ func (s *Sidebar) renderProjects(styles Styles, w, h int) string {
 	}
 
 	avail := max(1, h-2)
+	maxOff := max(0, len(s.projects)-avail)
+	s.projOffset = clampInt(s.projOffset, 0, maxOff)
 	if s.projCursor < s.projOffset {
 		s.projOffset = s.projCursor
 	}
@@ -450,6 +477,8 @@ func (s *Sidebar) renderNotes(styles Styles, w, h int) string {
 	}
 
 	avail := max(1, h-2)
+	maxOff := max(0, len(s.noteRows)-avail)
+	s.noteOffset = clampInt(s.noteOffset, 0, maxOff)
 	if s.noteCursor < s.noteOffset {
 		s.noteOffset = s.noteCursor
 	}

@@ -2,6 +2,7 @@ package graph
 
 import (
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -39,11 +40,19 @@ var brailleBit = [4][2]rune{
 }
 
 type cellOverlay struct {
-	ch    rune
-	style func(string) string
+	ch     rune
+	isNode bool
+	style  func(string) string
 }
 
-// RenderCanvas draws the graph into a Width x Height terminal grid using Unicode Braille edges and styled nodes.
+type projectedNode struct {
+	node     Node
+	cx, cy   int
+	priority int // 2=selected, 1=neighbor, 0=other
+}
+
+// RenderCanvas draws the graph into a Width x Height terminal grid using Unicode Braille edges,
+// priority-ordered nodes, and Obsidian-style progressive labels with collision margins.
 func RenderCanvas(g *Graph, layout map[string]Point, opts RenderOptions) string {
 	w, h := opts.Width, opts.Height
 	if w <= 2 || h <= 2 {
@@ -76,6 +85,11 @@ func RenderCanvas(g *Graph, layout map[string]Point, opts RenderOptions) string 
 	}
 
 	drawLine := func(x0, y0, x1, y1 int, highlight bool) {
+		// Skip edges completely outside the extended viewport for performance when zoomed in.
+		if (x0 < -pixW && x1 < -pixW) || (x0 > 2*pixW && x1 > 2*pixW) ||
+			(y0 < -pixH && y1 < -pixH) || (y0 > 2*pixH && y1 > 2*pixH) {
+			return
+		}
 		dx := absInt(x1 - x0)
 		dy := absInt(y1 - y0)
 		sx := -1
@@ -105,10 +119,9 @@ func RenderCanvas(g *Graph, layout map[string]Point, opts RenderOptions) string 
 	}
 
 	projectToPixel := func(pt Point) (int, int) {
-		// Leave margin for node labels near borders.
 		sx := (pt.X + opts.PanX) * opts.Zoom
 		sy := (pt.Y + opts.PanY) * opts.Zoom
-		px := int(math.Round(((sx + 1.0) / 2.0) * float64(pixW-4))) + 2
+		px := int(math.Round(((sx + 1.0) / 2.0) * float64(pixW-6))) + 3
 		py := int(math.Round(((sy + 1.0) / 2.0) * float64(pixH-8))) + 4
 		return px, py
 	}
@@ -128,57 +141,104 @@ func RenderCanvas(g *Graph, layout map[string]Point, opts RenderOptions) string 
 		drawLine(x0, y0, x1, y1, isHi)
 	}
 
-	// 2. Overlay node glyphs and collision-avoided labels.
+	// 2. Project visible nodes and draw ALL node glyphs first so labels never overwrite nodes.
 	overlays := make([]cellOverlay, w*h)
 	occupied := make([]bool, w*h)
 
 	nodes := g.Nodes()
-	// Draw non-selected nodes first, then neighbors, then selected node last so focus always wins.
-	priority := func(id string) int {
-		if id == opts.SelectedID {
-			return 2
+	var visible []projectedNode
+	for _, node := range nodes {
+		pt, ok := layout[node.ID]
+		if !ok {
+			continue
 		}
-		if neighbors[id] {
-			return 1
+		px, py := projectToPixel(pt)
+		cx, cy := px/2, py/4
+		if cx < 0 || cx >= w || cy < 0 || cy >= h {
+			continue
 		}
-		return 0
+		prio := 0
+		if node.ID == opts.SelectedID {
+			prio = 2
+		} else if neighbors[node.ID] {
+			prio = 1
+		}
+		visible = append(visible, projectedNode{
+			node:     node,
+			cx:       cx,
+			cy:       cy,
+			priority: prio,
+		})
 	}
 
+	// Draw node glyphs low-to-high priority so selected and neighbor glyphs win cell collisions.
 	for pass := 0; pass <= 2; pass++ {
-		for _, node := range nodes {
-			if priority(node.ID) != pass {
+		for _, pn := range visible {
+			if pn.priority != pass {
 				continue
 			}
-			pt, ok := layout[node.ID]
-			if !ok {
-				continue
-			}
-			px, py := projectToPixel(pt)
-			cx, cy := px/2, py/4
-			if cx < 0 || cx >= w || cy < 0 || cy >= h {
-				continue
-			}
-
-			glyph, styleFn := nodeGlyphAndStyle(node, opts.SelectedID, neighbors[node.ID], pal)
-			idx := cy*w + cx
-			overlays[idx] = cellOverlay{ch: glyph, style: styleFn}
+			glyph, styleFn := nodeGlyphAndStyle(pn.node, opts.SelectedID, pn.priority == 1, pal)
+			idx := pn.cy*w + pn.cx
+			overlays[idx] = cellOverlay{ch: glyph, isNode: true, style: styleFn}
 			occupied[idx] = true
+		}
+	}
 
-			if opts.ShowLabels {
-				label := truncateRunes(node.Label, 18)
-				labelRunes := []rune(label)
-				labelStyle := pal.LabelDim
-				if node.ID == opts.SelectedID {
-					labelStyle = pal.Selected
-				} else if neighbors[node.ID] {
-					labelStyle = pal.LabelHighlight
+	// 3. Place labels high-to-low priority with Obsidian-style zoom text fade on dense viewports.
+	if opts.ShowLabels && len(visible) > 0 {
+		// Sort: Selected -> Neighbors -> Projects -> Highest degree -> Label alphabetical.
+		sort.SliceStable(visible, func(i, j int) bool {
+			a, b := visible[i], visible[j]
+			if a.priority != b.priority {
+				return a.priority > b.priority
+			}
+			if (a.node.Kind == NodeProject) != (b.node.Kind == NodeProject) {
+				return a.node.Kind == NodeProject
+			}
+			if a.node.Degree != b.node.Degree {
+				return a.node.Degree > b.node.Degree
+			}
+			return a.node.Label < b.node.Label
+		})
+
+		// Progressive text fade: when many nodes are packed into the current viewport,
+		// keep selected + neighbors + top hubs labeled; zooming in drops visible count and reveals all labels.
+		denseView := len(visible) > 18 && opts.Zoom < 1.8
+		otherBudget := len(visible)
+		if denseView {
+			otherBudget = 6
+		}
+		otherPlaced := 0
+
+		for _, pn := range visible {
+			if pn.priority == 0 {
+				if otherPlaced >= otherBudget {
+					continue
 				}
-				placeLabel(overlays, occupied, w, h, cx, cy, labelRunes, labelStyle, node.ID == opts.SelectedID)
+			}
+
+			maxLen := 16
+			labelStyle := pal.LabelDim
+			force := false
+			switch pn.priority {
+			case 2:
+				maxLen = 24
+				labelStyle = pal.Selected
+				force = true
+			case 1:
+				maxLen = 18
+				labelStyle = pal.LabelHighlight
+			}
+
+			label := truncateRunes(pn.node.Label, maxLen)
+			placed := placeLabel(overlays, occupied, w, h, pn.cx, pn.cy, []rune(label), labelStyle, force)
+			if placed && pn.priority == 0 {
+				otherPlaced++
 			}
 		}
 	}
 
-	// 3. Compose terminal rows.
+	// 4. Compose terminal rows.
 	var sb strings.Builder
 	sb.Grow(w * h * 2)
 	for y := 0; y < h; y++ {
@@ -207,53 +267,73 @@ func RenderCanvas(g *Graph, layout map[string]Point, opts RenderOptions) string 
 	return sb.String()
 }
 
-func placeLabel(overlays []cellOverlay, occupied []bool, w, h, cx, cy int, runes []rune, style func(string) string, force bool) {
+func placeLabel(overlays []cellOverlay, occupied []bool, w, h, cx, cy int, runes []rune, style func(string) string, force bool) bool {
 	if len(runes) == 0 {
-		return
+		return false
 	}
-	// Try right of node, then below centered, then above centered.
+	// Candidate placements around the node: right, below, above, left.
 	candidates := [][2]int{
 		{cx + 2, cy},
 		{cx - len(runes)/2, cy + 1},
 		{cx - len(runes)/2, cy - 1},
+		{cx - len(runes) - 2, cy},
 	}
 
-	for _, c := range candidates {
-		startX, rowY := c[0], c[1]
-		if rowY < 0 || rowY >= h {
-			continue
-		}
-		if startX < 0 {
-			startX = 0
-		}
-		if startX+len(runes) > w {
-			startX = w - len(runes)
-		}
-		if startX < 0 {
-			continue
-		}
-
-		collision := false
-		for i := range runes {
-			if occupied[rowY*w+startX+i] {
-				collision = true
-				break
-			}
-		}
-		if collision && !force {
-			continue
-		}
-
-		for i, r := range runes {
-			idx := rowY*w + startX + i
-			if occupied[idx] && overlays[idx].ch != 0 && (overlays[idx].ch == '◉' || overlays[idx].ch == '◆' || overlays[idx].ch == '●' || overlays[idx].ch == '○') {
+	tryPlace := func(allowOverlapLabels bool) bool {
+		for _, c := range candidates {
+			startX, rowY := c[0], c[1]
+			if rowY < 0 || rowY >= h {
 				continue
 			}
-			overlays[idx] = cellOverlay{ch: r, style: style}
-			occupied[idx] = true
+			if startX < 0 {
+				startX = 0
+			}
+			if startX+len(runes) > w {
+				startX = w - len(runes)
+			}
+			if startX < 0 {
+				continue
+			}
+
+			// Check collision including a 1-column horizontal breathing margin so labels never glue together.
+			checkStart := max(0, startX-1)
+			checkEnd := min(w, startX+len(runes)+1)
+			collision := false
+			for x := checkStart; x < checkEnd; x++ {
+				idx := rowY*w + x
+				if overlays[idx].isNode {
+					collision = true
+					break
+				}
+				if !allowOverlapLabels && occupied[idx] {
+					collision = true
+					break
+				}
+			}
+			if collision {
+				continue
+			}
+
+			for i, r := range runes {
+				idx := rowY*w + startX + i
+				if overlays[idx].isNode {
+					continue
+				}
+				overlays[idx] = cellOverlay{ch: r, style: style}
+				occupied[idx] = true
+			}
+			return true
 		}
-		return
+		return false
 	}
+
+	if tryPlace(false) {
+		return true
+	}
+	if force {
+		return tryPlace(true)
+	}
+	return false
 }
 
 func nodeGlyphAndStyle(node Node, selectedID string, isNeighbor bool, pal RenderPalette) (rune, func(string) string) {
@@ -307,15 +387,15 @@ func normalizePalette(p RenderPalette) RenderPalette {
 	return p
 }
 
-func truncateRunes(s string, max int) string {
+func truncateRunes(s string, maxLen int) string {
 	rs := []rune(s)
-	if len(rs) <= max {
+	if len(rs) <= maxLen {
 		return s
 	}
-	if max <= 1 {
-		return string(rs[:max])
+	if maxLen <= 1 {
+		return string(rs[:maxLen])
 	}
-	return string(rs[:max-1]) + "…"
+	return string(rs[:maxLen-1]) + "…"
 }
 
 func absInt(v int) int {

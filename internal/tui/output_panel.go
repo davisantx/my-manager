@@ -12,7 +12,10 @@ import (
 	"github.com/davisantx/my-manager/internal/runner"
 )
 
-const maxOutputHistory = 20
+const (
+	maxOutputHistory  = 20
+	maxRunOutputBytes = 512 * 1024 // 512 KiB cap per run to keep viewport snappy
+)
 
 // CommandRun stores state and captured output for one embedded-panel command execution.
 type CommandRun struct {
@@ -21,6 +24,7 @@ type CommandRun struct {
 	Command   string
 	WorkDir   string
 	Output    strings.Builder
+	Truncated bool
 	Running   bool
 	ExitCode  int
 	Err       error
@@ -77,6 +81,10 @@ func (p *OutputPanel) StartRun(name string, sess *runner.PanelSession) {
 
 	p.Runs = append(p.Runs, run)
 	if len(p.Runs) > maxOutputHistory {
+		evicted := p.Runs[0]
+		if evicted != nil && evicted.Running && evicted.Session != nil {
+			evicted.Session.Cancel()
+		}
 		p.Runs = p.Runs[len(p.Runs)-maxOutputHistory:]
 	}
 	p.Active = len(p.Runs) - 1
@@ -91,8 +99,18 @@ func (p *OutputPanel) ApplyEvent(ev runner.PanelEvent) {
 			continue
 		}
 		wasAtBottom := idx == p.Active && p.vp.AtBottom()
-		if ev.Chunk != "" {
-			run.Output.WriteString(ev.Chunk)
+		if ev.Chunk != "" && !run.Truncated {
+			remaining := maxRunOutputBytes - run.Output.Len()
+			if remaining <= 0 {
+				run.Truncated = true
+				run.Output.WriteString("\n[... output truncado em 512KB ...]\n")
+			} else if len(ev.Chunk) > remaining {
+				run.Output.WriteString(ev.Chunk[:remaining])
+				run.Truncated = true
+				run.Output.WriteString("\n[... output truncado em 512KB ...]\n")
+			} else {
+				run.Output.WriteString(ev.Chunk)
+			}
 		}
 		if ev.Done {
 			run.Running = false
@@ -120,6 +138,15 @@ func (p *OutputPanel) CancelActive() bool {
 	}
 	run.Session.Cancel()
 	return true
+}
+
+// CancelAll terminates every running command across the output panel history.
+func (p *OutputPanel) CancelAll() {
+	for _, r := range p.Runs {
+		if r != nil && r.Running && r.Session != nil {
+			r.Session.Cancel()
+		}
+	}
 }
 
 // HasRunning reports whether any panel command is currently executing.
@@ -167,9 +194,9 @@ func (p *OutputPanel) Update(msg tea.KeyPressMsg) {
 		p.vp.HalfPageDown()
 	case "pgup", "ctrl+u":
 		p.vp.HalfPageUp()
-	case "G":
+	case "G", "end":
 		p.vp.GotoBottom()
-	case "g":
+	case "g", "home":
 		p.vp.GotoTop()
 	case "[":
 		p.PrevRun()

@@ -73,6 +73,7 @@ type NoteView struct {
 	// Rendered markdown cache to avoid re-running Glamour on every keypress.
 	cachePath    string
 	cacheModTime time.Time
+	cacheLen     int
 	cacheWidth   int
 	cacheBody    string
 
@@ -119,8 +120,8 @@ func (nv *NoteView) ToggleMode() {
 func (nv *NoteView) SetSize(w, h int) {
 	nv.width = w
 	nv.height = h
-	innerW := max(16, w-4)
-	bodyH := max(4, h-6)
+	innerW := max(12, w-4)
+	bodyH := max(1, h-6)
 	nv.vp.SetWidth(innerW)
 	nv.vp.SetHeight(bodyH)
 	nv.editor.SetWidth(innerW)
@@ -170,14 +171,20 @@ func (nv *NoteView) StartEditing() tea.Cmd {
 func (nv *NoteView) MarkSaved() {
 	nv.dirty = false
 	nv.confirmExit = false
+	// Force Markdown preview re-render even if the filesystem reports identical mtime granularity.
+	nv.cacheBody = ""
 }
 
 func (nv *NoteView) renderPreview(resetScroll bool) {
 	if nv.note == nil {
 		return
 	}
-	innerW := max(20, nv.width-4)
-	if nv.cachePath == nv.note.Path && nv.cacheModTime.Equal(nv.note.ModTime) && nv.cacheWidth == innerW && nv.cacheBody != "" {
+	innerW := max(12, nv.width-4)
+	if nv.cachePath == nv.note.Path &&
+		nv.cacheModTime.Equal(nv.note.ModTime) &&
+		nv.cacheLen == len(nv.note.Body) &&
+		nv.cacheWidth == innerW &&
+		nv.cacheBody != "" {
 		nv.vp.SetContent(nv.cacheBody)
 		if resetScroll {
 			nv.vp.GotoTop()
@@ -203,6 +210,7 @@ func (nv *NoteView) renderPreview(resetScroll bool) {
 
 	nv.cachePath = nv.note.Path
 	nv.cacheModTime = nv.note.ModTime
+	nv.cacheLen = len(nv.note.Body)
 	nv.cacheWidth = innerW
 	nv.cacheBody = rendered
 	nv.vp.SetContent(rendered)
@@ -376,7 +384,9 @@ func (nv *NoteView) Update(msg tea.Msg) (NoteViewAction, tea.Cmd) {
 			nv.vp.HalfPageDown()
 		case "pgup", "ctrl+u":
 			nv.vp.HalfPageUp()
-		case "G":
+		case "g", "home":
+			nv.vp.GotoTop()
+		case "G", "end":
 			nv.vp.GotoBottom()
 		}
 		return NoteViewAction{}, nil
@@ -446,7 +456,7 @@ func (nv *NoteView) View(styles Styles, focused bool) string {
 			titleText += " [editando]"
 		}
 	}
-	titleLine := styles.BadgeNote.Render(Truncate(titleText, innerW-18)) + "  " + styles.ItemMuted.Render(Truncate(n.SourceName+"/"+n.RelPath, 30))
+	titleLine := styles.BadgeNote.Render(Truncate(titleText, max(8, innerW-18))) + "  " + styles.ItemMuted.Render(Truncate(n.SourceName+"/"+n.RelPath, 30))
 
 	var bits []string
 	if nv.graph != nil {
@@ -516,6 +526,7 @@ func (nv *NoteView) renderMeta(styles Styles, w, h int) string {
 	}
 
 	avail := max(1, h-1)
+	nv.metaOffset = clampInt(nv.metaOffset, 0, max(0, len(nv.metaRows)-avail))
 	if nv.metaCursor < nv.metaOffset {
 		nv.metaOffset = nv.metaCursor
 	}

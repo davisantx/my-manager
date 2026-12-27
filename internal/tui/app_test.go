@@ -29,6 +29,8 @@ func keyMsg(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
 	case "ctrl+p":
 		return tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
+	case "ctrl+c":
+		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 	default:
 		rs := []rune(s)
 		return tea.KeyPressMsg{Code: rs[0], Text: s}
@@ -201,15 +203,19 @@ func TestAppNavigationGraphEditAndPanelCommand(t *testing.T) {
 	app.Update(keyMsg("esc"))
 	app.Update(keyMsg("m")) // back to preview
 
-	// In Graph, 'm' toggles Global <-> Local and 'f' toggles Projects filter.
+	// In Graph, 'm' toggles Global <-> Local and 'f' cycles Todos -> Conectados -> Só Notas.
 	app.Update(keyMsg("3"))
 	app.Update(keyMsg("m"))
 	if !app.graphView.localMode {
 		t.Fatalf("expected 'm' in Graph to enable local mode")
 	}
 	app.Update(keyMsg("f"))
-	if app.graphView.includeProjects {
-		t.Fatalf("expected 'f' in Graph to hide projects")
+	if app.graphView.filter != GraphFilterConnected {
+		t.Fatalf("expected first 'f' in Graph to switch to GraphFilterConnected")
+	}
+	app.Update(keyMsg("f"))
+	if app.graphView.filter != GraphFilterNotesOnly || app.graphView.includeProjects {
+		t.Fatalf("expected second 'f' in Graph to switch to GraphFilterNotesOnly")
 	}
 
 	// 7. Test embedded note editor save flow.
@@ -435,6 +441,258 @@ func TestCommandPaletteIncludesAndViewsLogs(t *testing.T) {
 	}
 	if !strings.Contains(run.Output.String(), "marker-log-entry") {
 		t.Fatalf("expected log entry inside Output Panel, got:\n%s", run.Output.String())
+	}
+}
+
+func TestTruncatePreservesANSIAndDisplayWidth(t *testing.T) {
+	st := DefaultStyles()
+	styled := st.BadgeProject.Render("◈ meu-projeto") + "  " + st.ItemMuted.Render("~/code/app")
+	// Visible width is 25; should NOT be truncated when maxWidth=30 even though raw string length > 60 due to ANSI escapes.
+	got := Truncate(styled, 30)
+	if lipgloss.Width(got) != lipgloss.Width(styled) {
+		t.Fatalf("ANSI string was prematurely truncated: width got=%d want=%d", lipgloss.Width(got), lipgloss.Width(styled))
+	}
+	cut := Truncate(styled, 10)
+	if w := lipgloss.Width(cut); w > 10 {
+		t.Fatalf("Truncate exceeded target width: got=%d max=10", w)
+	}
+	if strings.Contains(cut, "\x1b[") && !strings.HasSuffix(cut, "\x1b[m") && !strings.HasSuffix(cut, "\x1b[0m") && !strings.Contains(cut, "…") {
+		t.Fatalf("unexpected malformed ANSI truncation: %q", cut)
+	}
+}
+
+func TestGraphLocalModeTabCyclesAllVisibleNodes(t *testing.T) {
+	tmp := t.TempDir()
+	notesDir := filepath.Join(tmp, "notes")
+	_ = os.MkdirAll(notesDir, 0o755)
+	nA, _ := notes.CreateNote(notesDir, "a.md", "Nota A")
+	nB, _ := notes.CreateNote(notesDir, "b.md", "Nota B")
+	nC, _ := notes.CreateNote(notesDir, "c.md", "Nota C")
+	_ = notes.SaveNote(nA, "# Nota A\n\n[[b]] [[c]]\n")
+	_ = notes.SaveNote(nB, "# Nota B\n\n[[a]]\n")
+	_ = notes.SaveNote(nC, "# Nota C\n\n[[a]]\n")
+
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.AddNoteSource(domain.NoteSource{Name: "notes", Path: notesDir, Recursive: true})
+
+	app := NewApp(st)
+	app.Update(keyMsg("3"))
+	app.Update(keyMsg("m")) // enable local mode
+
+	seen := map[string]bool{}
+	for i := 0; i < 4; i++ {
+		if node, ok := app.graphView.SelectedNode(); ok {
+			seen[node.ID] = true
+		}
+		app.Update(keyMsg("tab"))
+	}
+	if len(seen) != 3 {
+		t.Fatalf("expected Tab in Local Graph mode to visit all 3 nodes without oscillating, visited %d: %v", len(seen), seen)
+	}
+}
+
+func TestCtrlCQuitsFromModalAndCancelsAllRuns(t *testing.T) {
+	tmp := t.TempDir()
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(st)
+
+	// Start two background panel commands; only the second is Active.
+	app.executeCommand(domain.Command{Name: "Sleep1", Run: "sleep 10", Mode: domain.CommandModePanel}, runner.ContextVars{Dir: tmp})
+	app.executeCommand(domain.Command{Name: "Sleep2", Run: "sleep 10", Mode: domain.CommandModePanel}, runner.ContextVars{Dir: tmp})
+	if len(app.outputPanel.Runs) != 2 {
+		t.Fatalf("expected 2 runs")
+	}
+
+	// Open a modal and press Ctrl+C -> must quit and cancel BOTH runs.
+	app.openCommandPalette()
+	if !app.modal.Active() {
+		t.Fatalf("expected modal active")
+	}
+	_, cmd := app.Update(keyMsg("ctrl+c"))
+	if cmd == nil {
+		t.Fatalf("expected tea.Quit cmd on Ctrl+C inside modal")
+	}
+
+	// Drain both sessions to confirm both terminate promptly.
+	for _, r := range app.outputPanel.Runs {
+		for range r.Session.Events {
+		}
+	}
+}
+
+func TestReloadWorkspaceConcurrentCloneNoRace(t *testing.T) {
+	tmp := t.TempDir()
+	notesDir := filepath.Join(tmp, "notes")
+	_ = os.MkdirAll(notesDir, 0o755)
+	n1, _ := notes.CreateNote(notesDir, "a.md", "A")
+
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.AddNoteSource(domain.NoteSource{Name: "notes", Path: notesDir, Recursive: true})
+
+	app := NewApp(st)
+	reloadCmd := app.reloadWorkspaceCmd()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = reloadCmd()
+	}()
+	// Mutate store concurrently while background scan executes on cloned snapshot.
+	_ = st.AddNoteLink(n1, domain.Link{Label: "Concurrent", URL: "https://example.com"})
+	<-done
+}
+
+func TestSidebarExpandsNestedNoteAndFrontmatterWarning(t *testing.T) {
+	tmp := t.TempDir()
+	notesDir := filepath.Join(tmp, "notes")
+	subDir := filepath.Join(notesDir, "deep", "nested")
+	_ = os.MkdirAll(subDir, 0o755)
+	deepNote, _ := notes.CreateNote(subDir, "leaf.md", "Leaf")
+	_ = notes.SaveNote(deepNote, "---\ntitle: Leaf\nlinks:\n  - label: FM Link\n    url: https://example.com\n---\n\n# Leaf\n")
+
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.AddNoteSource(domain.NoteSource{Name: "notes", Path: notesDir, Recursive: true})
+
+	app := NewApp(st)
+	// Collapse root and jump directly to nested note -> ancestors must auto-expand.
+	app.sidebar.expandedDirs[store.CanonicalPath(notesDir)] = false
+	app.sidebar.SetActiveNote(deepNote)
+	found := false
+	for _, r := range app.sidebar.noteRows {
+		if r.kind == rowTreeNote && r.noteID == deepNote {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected SetActiveNote to auto-expand ancestor folders for nested note")
+	}
+
+	// Attempting to remove a frontmatter-defined link should warn clearly instead of claiming success.
+	app.activeNoteID = deepNote
+	app.handleNoteAction(NoteViewAction{RemoveLink: &domain.Link{Label: "FM Link", URL: "https://example.com"}})
+	if !app.toastErr || !strings.Contains(app.toastText, "frontmatter") {
+		t.Fatalf("expected frontmatter warning toast, got err=%v text=%q", app.toastErr, app.toastText)
+	}
+}
+
+func TestCompactTerminalBoundsAllSubTabsAndModals(t *testing.T) {
+	tmp := t.TempDir()
+	projDir := filepath.Join(tmp, "proj")
+	notesDir := filepath.Join(tmp, "notes")
+	_ = os.MkdirAll(projDir, 0o755)
+	_ = os.MkdirAll(notesDir, 0o755)
+	_ = os.WriteFile(filepath.Join(projDir, "README.md"), []byte("# Proj\n\n"+strings.Repeat("Linha de documentação.\n", 30)), 0o644)
+	n1, _ := notes.CreateNote(notesDir, "n1.md", "Nota Muito Longa Para Testar Truncamento Em Terminais Estreitos")
+	_ = notes.SaveNote(n1, "# Titulo\n\n"+strings.Repeat("Parágrafo de teste.\n", 20))
+
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := st.AddProject(domain.Project{Name: "ProjetoComNomeLongo", Path: projDir, Description: "Descrição longa"})
+	_ = st.AddProjectLink(p.ID, domain.Link{Label: "GitHub", URL: "https://github.com/example/repo"})
+	_ = st.AddNoteSource(domain.NoteSource{Name: "notes", Path: notesDir, Recursive: true})
+
+	for _, sz := range [][2]int{{60, 18}, {80, 24}} {
+		w, h := sz[0], sz[1]
+		app := NewApp(st)
+		app.Update(tea.WindowSizeMsg{Width: w, Height: h})
+
+		// Check all 5 Project sub-tabs with Output Panel off and on.
+		app.Update(keyMsg("1"))
+		app.focus = FocusMain
+		for tab := 0; tab < projectSubTabCount; tab++ {
+			for _, outOn := range []bool{false, true} {
+				app.outputPanel.Visible = outOn
+				app.resize()
+				rendered := app.View().Content
+				lines := strings.Split(rendered, "\n")
+				if len(lines) > h {
+					t.Errorf("%dx%d projTab=%d out=%v height overflow: %d > %d", w, h, tab, outOn, len(lines), h)
+				}
+				for li, ln := range lines {
+					if lw := lipgloss.Width(ln); lw > w {
+						t.Errorf("%dx%d projTab=%d out=%v line %d width overflow: %d > %d", w, h, tab, outOn, li, lw, w)
+						break
+					}
+				}
+			}
+			app.Update(keyMsg("m"))
+		}
+
+		// Check Help, Command Palette, AddProject, and AddCommand (5 fields) modals fit within bounds.
+		for _, openFn := range []func(){
+			func() { app.modal.OpenHelp() },
+			func() { app.openCommandPalette() },
+			func() { app.openAddProjectModal() },
+			func() { app.openAddCommandModal() },
+		} {
+			openFn()
+			rendered := app.View().Content
+			lines := strings.Split(rendered, "\n")
+			if len(lines) > h {
+				t.Errorf("%dx%d modal=%v height overflow: %d > %d", w, h, app.modal.Kind, len(lines), h)
+			}
+			for li, ln := range lines {
+				if lw := lipgloss.Width(ln); lw > w {
+					t.Errorf("%dx%d modal=%v line %d width overflow: %d > %d", w, h, app.modal.Kind, li, lw, w)
+					break
+				}
+			}
+			app.modal.Close()
+		}
+	}
+}
+
+func TestDenseGraphAutoZoomAndCameraFollow(t *testing.T) {
+	tmp := t.TempDir()
+	notesDir := filepath.Join(tmp, "notes")
+	_ = os.MkdirAll(notesDir, 0o755)
+	for i := 0; i < 36; i++ {
+		p, _ := notes.CreateNote(notesDir, fmt.Sprintf("nota-%02d.md", i), fmt.Sprintf("Nota %02d", i))
+		if i < 6 {
+			_ = notes.SaveNote(p, fmt.Sprintf("# Nota %02d\n\n[[nota-%02d]]\n", i, (i+1)%6))
+		}
+	}
+
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.AddNoteSource(domain.NoteSource{Name: "notes", Path: notesDir, Recursive: true})
+
+	app := NewApp(st)
+	app.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	app.Update(keyMsg("3"))
+
+	// Dense graph (>22 nodes) should auto-zoom to a readable level focused on the selected node.
+	if app.graphView.zoom <= 1.1 {
+		t.Fatalf("expected auto-zoom > 1.1 on 36-node graph, got %.2f", app.graphView.zoom)
+	}
+
+	// Pressing '0' resets to full panoramic overview (1.0x).
+	app.Update(keyMsg("0"))
+	if app.graphView.zoom != 1.0 {
+		t.Fatalf("expected '0' to reset zoom to 1.0, got %.2f", app.graphView.zoom)
+	}
+
+	// Pressing 'f' switches to Connected filter, hiding the 30 isolated notes.
+	app.Update(keyMsg("f"))
+	if len(app.graphView.nodes) != 6 {
+		t.Fatalf("expected Connected filter to show only 6 linked notes, got %d", len(app.graphView.nodes))
 	}
 }
 

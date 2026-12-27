@@ -95,6 +95,46 @@ type WorkspaceConfig struct {
 	GlobalCommands []Command           `yaml:"global_commands"`
 }
 
+// Clone returns a deep copy of WorkspaceConfig safe to pass across goroutines.
+func (w WorkspaceConfig) Clone() WorkspaceConfig {
+	out := WorkspaceConfig{
+		Version:  w.Version,
+		Settings: w.Settings,
+	}
+	if len(w.Projects) > 0 {
+		out.Projects = make([]Project, len(w.Projects))
+		for i, p := range w.Projects {
+			cp := p
+			cp.Tags = append([]string(nil), p.Tags...)
+			cp.Links = append([]Link(nil), p.Links...)
+			cp.Commands = append([]Command(nil), p.Commands...)
+			cp.NotePaths = append([]string(nil), p.NotePaths...)
+			out.Projects[i] = cp
+		}
+	}
+	if len(w.NoteSources) > 0 {
+		out.NoteSources = append([]NoteSource(nil), w.NoteSources...)
+	}
+	if len(w.NoteMeta) > 0 {
+		out.NoteMeta = make(map[string]NoteMeta, len(w.NoteMeta))
+		for k, m := range w.NoteMeta {
+			out.NoteMeta[k] = NoteMeta{
+				Links:      append([]Link(nil), m.Links...),
+				Commands:   append([]Command(nil), m.Commands...),
+				ProjectIDs: append([]string(nil), m.ProjectIDs...),
+				Related:    append([]string(nil), m.Related...),
+				Tags:       append([]string(nil), m.Tags...),
+			}
+		}
+	} else {
+		out.NoteMeta = map[string]NoteMeta{}
+	}
+	if len(w.GlobalCommands) > 0 {
+		out.GlobalCommands = append([]Command(nil), w.GlobalCommands...)
+	}
+	return out
+}
+
 // WikiLink represents an Obsidian-style [[target|alias]] or [[target#heading]] reference.
 type WikiLink struct {
 	Raw     string

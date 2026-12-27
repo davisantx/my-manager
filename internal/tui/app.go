@@ -106,6 +106,7 @@ func NewApp(st *store.Store) *AppModel {
 		height:          36,
 	}
 	app.applyLoadedData(app.scanWorkspace())
+	app.pushHistory(navEntry{mode: app.mode, projectID: app.activeProjectID, noteID: app.activeNoteID})
 	app.resize()
 	return app
 }
@@ -131,7 +132,8 @@ func (a *AppModel) scanWorkspace() workspaceLoadedMsg {
 }
 
 func (a *AppModel) reloadWorkspaceCmd() tea.Cmd {
-	cfg := a.store.Config
+	// Deep-copy config so the background scan never races with UI mutations on NoteMeta/Projects.
+	cfg := a.store.Config.Clone()
 	return func() tea.Msg {
 		scanned, tree, err := notes.ScanWorkspace(cfg)
 		runtimes := make(map[string]domain.ProjectRuntime, len(cfg.Projects))
@@ -274,20 +276,42 @@ func (a *AppModel) pushHistory(e navEntry) {
 }
 
 func (a *AppModel) goHistory(delta int) {
-	next := a.histIdx + delta
-	if next < 0 || next >= len(a.history) {
+	if delta == 0 || len(a.history) == 0 {
 		return
 	}
-	a.histIdx = next
-	e := a.history[a.histIdx]
-	a.mode = e.mode
-	if e.projectID != "" {
-		a.activeProjectID = e.projectID
+	next := a.histIdx + delta
+	for next >= 0 && next < len(a.history) {
+		e := a.history[next]
+		valid := true
+		if e.mode == ViewProjects && e.projectID != "" {
+			if _, idx := a.store.FindProject(e.projectID); idx == -1 {
+				valid = false
+			}
+		}
+		if e.mode == ViewNotes && e.noteID != "" {
+			if _, ok := a.notesByID[e.noteID]; !ok {
+				valid = false
+			}
+		}
+		if valid {
+			a.histIdx = next
+			a.mode = e.mode
+			if e.projectID != "" {
+				if _, idx := a.store.FindProject(e.projectID); idx != -1 {
+					a.activeProjectID = e.projectID
+				}
+			}
+			if e.noteID != "" {
+				if _, ok := a.notesByID[e.noteID]; ok {
+					a.activeNoteID = e.noteID
+					a.sidebar.SetActiveNote(e.noteID)
+				}
+			}
+			a.syncSubViews()
+			return
+		}
+		next += delta
 	}
-	if e.noteID != "" {
-		a.activeNoteID = e.noteID
-	}
-	a.syncSubViews()
 }
 
 func (a *AppModel) openGraphNode(nodeID string) {
@@ -342,6 +366,14 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
+	// Always allow Ctrl+C to cleanly terminate background runs and exit, even inside modals.
+	if kp, ok := msg.(tea.KeyPressMsg); ok && kp.String() == "ctrl+c" {
+		if !a.noteView.IsEditing() {
+			a.outputPanel.CancelAll()
+			return a, tea.Quit
+		}
+	}
+
 	// 1. Active modal has exclusive input priority.
 	if a.modal.Active() {
 		res, cmd := a.modal.Update(msg)
@@ -367,15 +399,14 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// 3. Minimal universal global keybindings.
 	switch kp.String() {
 	case "ctrl+c", "q":
-		if a.outputPanel.HasRunning() {
-			a.outputPanel.CancelActive()
-		}
+		a.outputPanel.CancelAll()
 		return a, tea.Quit
 	case "1":
 		a.mode = ViewProjects
 		if a.focus == FocusOutput {
 			a.focus = FocusSidebar
 		}
+		a.pushHistory(navEntry{mode: ViewProjects, projectID: a.activeProjectID})
 		a.syncSubViews()
 		return a, nil
 	case "2":
@@ -383,6 +414,7 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.focus == FocusOutput {
 			a.focus = FocusSidebar
 		}
+		a.pushHistory(navEntry{mode: ViewNotes, noteID: a.activeNoteID})
 		a.syncSubViews()
 		return a, nil
 	case "3":
@@ -391,13 +423,13 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			focusID = graph.NoteNodeID(a.activeNoteID)
 		} else if a.mode == ViewProjects && a.activeProjectID != "" {
 			focusID = graph.ProjectNodeID(a.activeProjectID)
+		} else if a.activeNoteID != "" {
+			focusID = graph.NoteNodeID(a.activeNoteID)
 		}
 		a.mode = ViewGraph
 		a.focus = FocusMain
 		a.syncSubViews()
-		if focusID != "" {
-			a.graphView.FocusNode(focusID, false)
-		}
+		a.graphView.FocusNode(focusID, false)
 		return a, nil
 	case "`":
 		a.outputPanel.Visible = !a.outputPanel.Visible
@@ -832,20 +864,28 @@ func (a *AppModel) handleNoteAction(act NoteViewAction) tea.Cmd {
 		return a.executeCommand(*act.RunCommand, a.currentContextVars(""))
 	}
 	if act.RemoveLink != nil && a.activeNoteID != "" {
-		if err := a.store.RemoveNoteLink(a.activeNoteID, *act.RemoveLink); err != nil {
+		removed, err := a.store.RemoveNoteLink(a.activeNoteID, *act.RemoveLink)
+		if err != nil {
 			return a.setToast(err.Error(), true)
+		}
+		if !removed {
+			return a.setToast("Link definido no frontmatter do arquivo .md — edite com [e] para remover.", true)
 		}
 		return tea.Batch(a.reloadWorkspaceCmd(), a.setToast("Link removido dos metadados.", false))
 	}
 	if act.RemoveCommandID != "" {
 		var err error
+		removed := true
 		if act.RemoveCmdGlobal {
 			err = a.store.RemoveGlobalCommand(act.RemoveCommandID)
 		} else {
-			err = a.store.RemoveNoteCommand(a.activeNoteID, act.RemoveCommandID)
+			removed, err = a.store.RemoveNoteCommand(a.activeNoteID, act.RemoveCommandID)
 		}
 		if err != nil {
 			return a.setToast(err.Error(), true)
+		}
+		if !removed {
+			return a.setToast("Comando definido no frontmatter do arquivo .md — edite com [e] para remover.", true)
 		}
 		return tea.Batch(a.reloadWorkspaceCmd(), a.setToast("Comando removido.", false))
 	}
@@ -1118,9 +1158,36 @@ func (a *AppModel) openCreateNoteModalIn(targetDir string) tea.Cmd {
 	})
 }
 
+// activeItemTarget returns the currently focused entity across Projects, Notes, and Graph views.
+func (a *AppModel) activeItemTarget() (kind graph.NodeKind, entityID string, label string) {
+	switch a.mode {
+	case ViewProjects:
+		if a.activeProjectID != "" {
+			if p, idx := a.store.FindProject(a.activeProjectID); idx != -1 {
+				return graph.NodeProject, p.ID, "Projeto: " + p.Name
+			}
+		}
+	case ViewNotes:
+		if a.activeNoteID != "" {
+			if n, ok := a.notesByID[a.activeNoteID]; ok {
+				return graph.NodeNote, n.ID, "Nota: " + n.Title
+			}
+		}
+	case ViewGraph:
+		if node, ok := a.graphView.SelectedNode(); ok {
+			if node.Kind == graph.NodeProject {
+				return graph.NodeProject, node.EntityID, "Projeto: " + node.Label
+			}
+			return graph.NodeNote, node.EntityID, "Nota: " + node.Label
+		}
+	}
+	return "", "", ""
+}
+
 func (a *AppModel) openAddCommandModal() tea.Cmd {
+	_, entityID, _ := a.activeItemTarget()
 	scopeOpts := []string{"item atual", "global (any)", "global (project)", "global (note)"}
-	if a.activeProjectID == "" && a.activeNoteID == "" {
+	if entityID == "" {
 		scopeOpts = []string{"global (any)", "global (project)", "global (note)"}
 	}
 	return a.modal.OpenForm(ModalAddCommand, "Novo Comando Personalizado", "Placeholders: {{path}}, {{dir}}, {{name}}, {{file}}", []FieldSpec{
@@ -1133,16 +1200,8 @@ func (a *AppModel) openAddCommandModal() tea.Cmd {
 }
 
 func (a *AppModel) openAddLinkModal() tea.Cmd {
-	target := "item atual"
-	if a.mode == ViewProjects && a.activeProjectID != "" {
-		if p, idx := a.store.FindProject(a.activeProjectID); idx != -1 {
-			target = "Projeto: " + p.Name
-		}
-	} else if a.mode == ViewNotes && a.activeNoteID != "" {
-		if n, ok := a.notesByID[a.activeNoteID]; ok {
-			target = "Nota: " + n.Title
-		}
-	} else {
+	_, entityID, target := a.activeItemTarget()
+	if entityID == "" {
 		return a.setToast("Selecione um projeto ou nota para adicionar link.", true)
 	}
 	return a.modal.OpenForm(ModalAddLink, "Adicionar Link de Metadados", target, []FieldSpec{
@@ -1153,11 +1212,14 @@ func (a *AppModel) openAddLinkModal() tea.Cmd {
 }
 
 func (a *AppModel) openLinkRelationModal() tea.Cmd {
-	if a.mode == ViewProjects && a.activeProjectID != "" {
-		return a.openLinkRelationForProject(a.activeProjectID)
+	kind, entityID, _ := a.activeItemTarget()
+	if kind == graph.NodeProject && entityID != "" {
+		a.activeProjectID = entityID
+		return a.openLinkRelationForProject(entityID)
 	}
-	if a.mode == ViewNotes && a.activeNoteID != "" {
-		return a.openLinkRelationForNote(a.activeNoteID)
+	if kind == graph.NodeNote && entityID != "" {
+		a.activeNoteID = entityID
+		return a.openLinkRelationForNote(entityID)
 	}
 	return a.setToast("Selecione um projeto ou nota para criar vínculo.", true)
 }
@@ -1363,18 +1425,25 @@ func (a *AppModel) handleModalSubmit(res ModalResult) tea.Cmd {
 			a.modal.SetError(err.Error())
 			return nil
 		}
-		_ = a.store.AddNoteSource(domain.NoteSource{
-			Path:      store.ContractHome(store.CanonicalPath(dir)),
-			Recursive: true,
-		})
+		linkedToProj := false
 		if a.mode == ViewProjects && a.activeProjectID != "" {
-			_ = a.store.LinkNoteToProject(createdPath, a.activeProjectID)
+			if err := a.store.LinkNoteToProject(createdPath, a.activeProjectID); err == nil {
+				linkedToProj = true
+			}
+		}
+		// Only register a new NoteSource when the created note isn't already covered by an existing source or project link.
+		if !linkedToProj && !a.store.CoversNotePath(createdPath) {
+			_ = a.store.AddNoteSource(domain.NoteSource{
+				Path:      store.ContractHome(store.CanonicalPath(dir)),
+				Recursive: true,
+			})
 		}
 		a.modal.Close()
 		a.activeNoteID = createdPath
 		a.mode = ViewNotes
 		a.focus = FocusMain
 		a.applyLoadedData(a.scanWorkspace())
+		a.sidebar.SetActiveNote(createdPath)
 		return tea.Batch(a.noteView.StartEditing(), a.setToast("Nota criada: "+store.ContractHome(createdPath), false))
 
 	case ModalAddCommand:
@@ -1388,11 +1457,13 @@ func (a *AppModel) handleModalSubmit(res ModalResult) tea.Cmd {
 		var err error
 		switch scopeStr {
 		case "item atual":
-			if a.mode == ViewProjects && a.activeProjectID != "" {
-				err = a.store.AddProjectCommand(a.activeProjectID, cmdSpec)
-			} else if a.mode == ViewNotes && a.activeNoteID != "" {
-				err = a.store.AddNoteCommand(a.activeNoteID, cmdSpec)
-			} else {
+			kind, entityID, _ := a.activeItemTarget()
+			switch {
+			case kind == graph.NodeProject && entityID != "":
+				err = a.store.AddProjectCommand(entityID, cmdSpec)
+			case kind == graph.NodeNote && entityID != "":
+				err = a.store.AddNoteCommand(entityID, cmdSpec)
+			default:
 				cmdSpec.Scope = domain.ScopeAny
 				err = a.store.AddGlobalCommand(cmdSpec)
 			}
@@ -1444,10 +1515,14 @@ func (a *AppModel) handleModalSubmit(res ModalResult) tea.Cmd {
 		label, urlVal, kind := res.Values[0], res.Values[1], res.Values[2]
 		lnk := domain.Link{Label: label, URL: urlVal, Kind: kind}
 		var err error
-		if a.mode == ViewProjects && a.activeProjectID != "" {
-			err = a.store.AddProjectLink(a.activeProjectID, lnk)
-		} else if a.mode == ViewNotes && a.activeNoteID != "" {
-			err = a.store.AddNoteLink(a.activeNoteID, lnk)
+		targetKind, entityID, _ := a.activeItemTarget()
+		switch {
+		case targetKind == graph.NodeProject && entityID != "":
+			err = a.store.AddProjectLink(entityID, lnk)
+		case targetKind == graph.NodeNote && entityID != "":
+			err = a.store.AddNoteLink(entityID, lnk)
+		default:
+			err = fmt.Errorf("nenhum projeto ou nota selecionado")
 		}
 		if err != nil {
 			a.modal.SetError(err.Error())
