@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 func TestParseFrontmatterWikilinksAndIgnoresCodeBlocks(t *testing.T) {

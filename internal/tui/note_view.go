@@ -11,8 +11,8 @@ import (
 	"charm.land/glamour/v2"
 	"charm.land/lipgloss/v2"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/graph"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/graph"
 )
 
 type NotePanelMode int

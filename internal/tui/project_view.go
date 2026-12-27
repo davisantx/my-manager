@@ -9,10 +9,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/graph"
-	"my-manager/internal/projects"
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/graph"
+	"github.com/davisantx/my-manager/internal/projects"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 type ProjectSubTab int

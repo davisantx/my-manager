@@ -7,7 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"my-manager/internal/graph"
+	"github.com/davisantx/my-manager/internal/graph"
 )
 
 // GraphView renders the interactive 2D Braille relation graph (Obsidian-style).

@@ -10,16 +10,16 @@ TUI minimalista em Go para gerenciar **projetos locais**, **arquivos** e **anota
 
 ## Instalação e Execução
 
-Requer **Go 1.25+** (testado com Go 1.27).
+Requer **Go 1.26+** (ou baixe um binário pronto na aba **Releases**).
 
 ```bash
-# Compilar localmente
+# Instalar diretamente do GitHub (comando `my` em $GOPATH/bin)
+go install github.com/davisantx/my-manager/cmd/my@latest
+my
+
+# Ou compilar localmente a partir do repositório
 go build -o ./bin/my ./cmd/my
 ./bin/my
-
-# Ou instalar o comando `my` diretamente no seu $GOPATH/bin (ex: ~/go/bin/my)
-go install ./cmd/my
-my
 ```
 
 ### Flags úteis

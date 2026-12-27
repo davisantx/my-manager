@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 // PanelEvent streams output chunks and completion status from an embedded panel command.

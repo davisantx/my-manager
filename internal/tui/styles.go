@@ -5,7 +5,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	"my-manager/internal/graph"
+	"github.com/davisantx/my-manager/internal/graph"
 )
 
 // Palette defines the minimalist dark theme used throughout my-manager.

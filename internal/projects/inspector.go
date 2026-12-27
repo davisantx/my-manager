@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 // FileEntry represents a directory or file inside a project's local filesystem.

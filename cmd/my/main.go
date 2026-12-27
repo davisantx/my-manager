@@ -7,11 +7,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"my-manager/internal/store"
-	"my-manager/internal/tui"
+	"github.com/davisantx/my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/tui"
 )
 
-const version = "0.1.0"
+var version = "0.1.0"
 
 func main() {
 	var (

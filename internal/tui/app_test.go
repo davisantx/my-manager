@@ -10,10 +10,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/notes"
-	"my-manager/internal/runner"
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/notes"
+	"github.com/davisantx/my-manager/internal/runner"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 func keyMsg(s string) tea.KeyPressMsg {

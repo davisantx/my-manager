@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/domain"
 )
 
 func TestInspectProjectListDirAndPreview(t *testing.T) {

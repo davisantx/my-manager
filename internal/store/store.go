@@ -12,7 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/domain"
 )
 
 const (

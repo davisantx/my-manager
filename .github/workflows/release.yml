@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Vet and Test
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build release archives
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          CLEAN_VERSION="${VERSION#v}"
+          mkdir -p dist
+
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "darwin amd64"
+            "darwin arm64"
+          )
+
+          for target in "${targets[@]}"; do
+            read -r GOOS GOARCH <<< "$target"
+            stage="dist/stage_${GOOS}_${GOARCH}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath \
+              -ldflags "-s -w -X main.version=${CLEAN_VERSION}" \
+              -o "${stage}/my" ./cmd/my
+            cp README.md "${stage}/"
+            tar -czf "dist/my-manager_${VERSION}_${GOOS}_${GOARCH}.tar.gz" -C "$stage" my README.md
+            rm -rf "$stage"
+          done
+
+          (cd dist && sha256sum *.tar.gz > checksums.txt)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "my-manager ${GITHUB_REF_NAME}" \
+            --generate-notes

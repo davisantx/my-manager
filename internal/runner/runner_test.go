@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/domain"
 )
 
 func TestExpandCommandQuotesSpaces(t *testing.T) {

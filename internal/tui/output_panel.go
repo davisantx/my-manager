@@ -9,7 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"my-manager/internal/runner"
+	"github.com/davisantx/my-manager/internal/runner"
 )
 
 const maxOutputHistory = 20

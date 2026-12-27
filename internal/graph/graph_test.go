@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/domain"
 )
 
 func TestGraphBuildRelationsCyclesLayoutAndBraille(t *testing.T) {

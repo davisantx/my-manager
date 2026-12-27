@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 // NodeKind distinguishes note nodes from project nodes in the unified graph.

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 // SaveNote writes note content atomically to disk, preserving existing file permissions when possible.

@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"my-manager/internal/domain"
-	"my-manager/internal/store"
+	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/store"
 )
 
 // TreeNode represents a folder or note file inside the Obsidian-style file tree.
