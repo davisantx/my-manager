@@ -1,0 +1,789 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"my-manager/internal/domain"
+	"my-manager/internal/graph"
+	"my-manager/internal/projects"
+	"my-manager/internal/store"
+)
+
+type ProjectSubTab int
+
+const (
+	ProjTabOverview ProjectSubTab = iota
+	ProjTabFiles
+	ProjTabCommands
+	ProjTabLinks
+)
+
+type overviewRowKind int
+
+const (
+	ovHeader overviewRowKind = iota
+	ovCommand
+	ovLink
+	ovNote
+)
+
+type overviewRow struct {
+	kind       overviewRowKind
+	label      string
+	cmd        domain.Command
+	cmdGlobal  bool
+	link       domain.Link
+	linkIndex  int
+	noteNodeID string
+	notePath   string
+}
+
+// ProjectViewAction communicates actions triggered from the project detail panel back to AppModel.
+type ProjectViewAction struct {
+	RunCommand       *domain.Command
+	SelectedFilePath string
+	OpenExternal     bool
+	OpenLink         *domain.Link
+	OpenNoteID       string
+	RemoveCommandID  string
+	RemoveCmdGlobal  bool
+	RemoveLinkIndex  int
+	HasRemoveLink    bool
+	LinkFileAsNote   string
+	CreateNoteDir    string
+	ContextAdd       bool
+	OpenModal        ModalKind
+}
+
+// ProjectView renders the selected project's overview, file explorer, commands, and links.
+type ProjectView struct {
+	project        *domain.Project
+	runtime        domain.ProjectRuntime
+	globalCommands []domain.Command
+	linkedNotes    []graph.Node
+
+	tab ProjectSubTab
+
+	// Overview navigation
+	ovRows   []overviewRow
+	ovCursor int
+	ovOffset int
+
+	// File explorer state
+	curDir       string
+	entries      []projects.FileEntry
+	fileCursor   int
+	fileOffset   int
+	showHidden   bool
+	previewOpen  bool
+	previewPath  string
+	previewVP    viewport.Model
+	previewTitle string
+
+	// Commands & Links cursors
+	cmdCursor  int
+	cmdOffset  int
+	linkCursor int
+	linkOffset int
+
+	width  int
+	height int
+}
+
+func NewProjectView() ProjectView {
+	vp := viewport.New(viewport.WithWidth(50), viewport.WithHeight(10))
+	vp.SoftWrap = true
+	return ProjectView{
+		previewVP: vp,
+	}
+}
+
+func (pv *ProjectView) SetSize(w, h int) {
+	pv.width = w
+	pv.height = h
+	pv.previewVP.SetWidth(max(12, w-6))
+	pv.previewVP.SetHeight(max(4, h-9))
+}
+
+func (pv *ProjectView) CycleTab(delta int) {
+	next := (int(pv.tab) + delta) % 4
+	if next < 0 {
+		next += 4
+	}
+	pv.tab = ProjectSubTab(next)
+	pv.previewOpen = false
+	if pv.tab == ProjTabFiles {
+		pv.refreshFiles()
+	}
+}
+
+func (pv *ProjectView) SetProject(p *domain.Project, rt domain.ProjectRuntime, globals []domain.Command, linkedNotes []graph.Node, showHidden bool) {
+	sameProj := pv.project != nil && p != nil && pv.project.ID == p.ID
+	pv.project = p
+	pv.runtime = rt
+	pv.globalCommands = globals
+	pv.linkedNotes = linkedNotes
+	pv.showHidden = showHidden
+
+	if p == nil {
+		pv.ovRows = nil
+		pv.entries = nil
+		pv.curDir = ""
+		pv.previewOpen = false
+		return
+	}
+
+	if !sameProj {
+		pv.curDir = rt.ExpandedPath
+		pv.fileCursor = 0
+		pv.fileOffset = 0
+		pv.ovCursor = 0
+		pv.ovOffset = 0
+		pv.cmdCursor = 0
+		pv.linkCursor = 0
+		pv.previewOpen = false
+	}
+	if pv.curDir == "" {
+		pv.curDir = rt.ExpandedPath
+	}
+	pv.refreshOverview()
+	pv.refreshFiles()
+}
+
+// SelectedFile returns the currently highlighted file path when inside the Files tab.
+func (pv *ProjectView) SelectedFile() string {
+	if pv.tab != ProjTabFiles {
+		return ""
+	}
+	if pv.previewOpen && pv.previewPath != "" {
+		return pv.previewPath
+	}
+	if len(pv.entries) == 0 || pv.fileCursor < 0 || pv.fileCursor >= len(pv.entries) {
+		return ""
+	}
+	return pv.entries[pv.fileCursor].Path
+}
+
+func (pv *ProjectView) allCommands() []struct {
+	cmd    domain.Command
+	global bool
+} {
+	var out []struct {
+		cmd    domain.Command
+		global bool
+	}
+	if pv.project != nil {
+		for _, c := range pv.project.Commands {
+			out = append(out, struct {
+				cmd    domain.Command
+				global bool
+			}{cmd: c, global: false})
+		}
+	}
+	scope := domain.ScopeProject
+	if pv.tab == ProjTabFiles && pv.SelectedFile() != "" {
+		scope = domain.ScopeFile
+	}
+	for _, c := range pv.globalCommands {
+		if c.AppliesTo(scope) || c.AppliesTo(domain.ScopeProject) {
+			out = append(out, struct {
+				cmd    domain.Command
+				global bool
+			}{cmd: c, global: true})
+		}
+	}
+	return out
+}
+
+func (pv *ProjectView) refreshOverview() {
+	var rows []overviewRow
+	if pv.project == nil {
+		pv.ovRows = nil
+		return
+	}
+	cmds := pv.allCommands()
+	if len(cmds) > 0 {
+		rows = append(rows, overviewRow{kind: ovHeader, label: "Comandos Rápidos"})
+		limit := min(len(cmds), 6)
+		for i := 0; i < limit; i++ {
+			rows = append(rows, overviewRow{
+				kind:      ovCommand,
+				cmd:       cmds[i].cmd,
+				cmdGlobal: cmds[i].global,
+			})
+		}
+	}
+	if len(pv.project.Links) > 0 {
+		rows = append(rows, overviewRow{kind: ovHeader, label: "Links (Metadados)"})
+		for i, l := range pv.project.Links {
+			rows = append(rows, overviewRow{
+				kind:      ovLink,
+				link:      l,
+				linkIndex: i,
+			})
+		}
+	}
+	if len(pv.linkedNotes) > 0 {
+		rows = append(rows, overviewRow{kind: ovHeader, label: "Notas Vinculadas"})
+		for _, n := range pv.linkedNotes {
+			rows = append(rows, overviewRow{
+				kind:       ovNote,
+				label:      n.Label,
+				noteNodeID: n.ID,
+				notePath:   n.EntityID,
+			})
+		}
+	}
+	pv.ovRows = rows
+	pv.ovCursor = clampInt(pv.ovCursor, 0, max(0, len(rows)-1))
+	if len(rows) > 0 && rows[pv.ovCursor].kind == ovHeader {
+		pv.moveOverviewCursor(1)
+	}
+}
+
+func (pv *ProjectView) moveOverviewCursor(delta int) {
+	if len(pv.ovRows) == 0 {
+		return
+	}
+	next := pv.ovCursor + delta
+	for next >= 0 && next < len(pv.ovRows) && pv.ovRows[next].kind == ovHeader {
+		next += delta
+	}
+	if next >= 0 && next < len(pv.ovRows) {
+		pv.ovCursor = next
+	}
+}
+
+func (pv *ProjectView) refreshFiles() {
+	if pv.project == nil || !pv.runtime.Exists || pv.curDir == "" {
+		pv.entries = nil
+		return
+	}
+	entries, err := projects.ListDir(pv.curDir, pv.showHidden)
+	if err != nil {
+		pv.entries = nil
+		return
+	}
+	pv.entries = entries
+	pv.fileCursor = clampInt(pv.fileCursor, 0, max(0, len(entries)-1))
+}
+
+func (pv *ProjectView) openFilePreview(path string) {
+	txt, isBin, trunc, err := projects.ReadFilePreview(path, 64*1024)
+	pv.previewPath = path
+	pv.previewTitle = filepath.Base(path)
+	pv.previewOpen = true
+	switch {
+	case err != nil:
+		pv.previewVP.SetContent("Erro ao ler arquivo: " + err.Error())
+	case isBin:
+		pv.previewVP.SetContent("[Arquivo binário — pressione [o] ou [Ctrl+P] para abrir em um app externo]")
+	default:
+		if trunc {
+			txt += "\n\n[... conteúdo truncado em 64KB ...]"
+		}
+		pv.previewVP.SetContent(txt)
+	}
+	pv.previewVP.GotoTop()
+}
+
+func (pv *ProjectView) Update(msg tea.KeyPressMsg) ProjectViewAction {
+	if pv.project == nil {
+		if msg.String() == "a" {
+			return ProjectViewAction{OpenModal: ModalAddProject}
+		}
+		return ProjectViewAction{}
+	}
+
+	// If file preview inside Files tab is open, handle scrolling, open external, or close.
+	if pv.tab == ProjTabFiles && pv.previewOpen {
+		switch msg.String() {
+		case "esc", "backspace", "h", "left":
+			pv.previewOpen = false
+			return ProjectViewAction{}
+		case "o":
+			return ProjectViewAction{OpenExternal: true, SelectedFilePath: pv.previewPath}
+		case "j", "down":
+			pv.previewVP.ScrollDown(1)
+			return ProjectViewAction{}
+		case "k", "up":
+			pv.previewVP.ScrollUp(1)
+			return ProjectViewAction{}
+		case "pgdown", "ctrl+d":
+			pv.previewVP.HalfPageDown()
+			return ProjectViewAction{}
+		case "pgup", "ctrl+u":
+			pv.previewVP.HalfPageUp()
+			return ProjectViewAction{}
+		}
+	}
+
+	// Shared verbs across Project sub-tabs.
+	switch msg.String() {
+	case "m":
+		pv.CycleTab(1)
+		return ProjectViewAction{}
+	case "M":
+		pv.CycleTab(-1)
+		return ProjectViewAction{}
+	case "e":
+		return ProjectViewAction{OpenModal: ModalEditProject}
+	}
+
+	switch pv.tab {
+	case ProjTabOverview:
+		return pv.updateOverview(msg)
+	case ProjTabFiles:
+		return pv.updateFiles(msg)
+	case ProjTabCommands:
+		return pv.updateCommands(msg)
+	case ProjTabLinks:
+		return pv.updateLinks(msg)
+	}
+	return ProjectViewAction{}
+}
+
+func (pv *ProjectView) updateOverview(msg tea.KeyPressMsg) ProjectViewAction {
+	switch msg.String() {
+	case "j", "down":
+		pv.moveOverviewCursor(1)
+	case "k", "up":
+		pv.moveOverviewCursor(-1)
+	case "a":
+		return ProjectViewAction{ContextAdd: true}
+	case "o":
+		if pv.ovCursor >= 0 && pv.ovCursor < len(pv.ovRows) && pv.ovRows[pv.ovCursor].kind == ovLink {
+			lnk := pv.ovRows[pv.ovCursor].link
+			return ProjectViewAction{OpenLink: &lnk}
+		}
+		return ProjectViewAction{OpenExternal: true}
+	case "d":
+		if pv.ovCursor >= 0 && pv.ovCursor < len(pv.ovRows) {
+			row := pv.ovRows[pv.ovCursor]
+			switch row.kind {
+			case ovCommand:
+				return ProjectViewAction{RemoveCommandID: row.cmd.ID, RemoveCmdGlobal: row.cmdGlobal}
+			case ovLink:
+				return ProjectViewAction{RemoveLinkIndex: row.linkIndex, HasRemoveLink: true}
+			}
+		}
+	case "enter":
+		if pv.ovCursor >= 0 && pv.ovCursor < len(pv.ovRows) {
+			row := pv.ovRows[pv.ovCursor]
+			switch row.kind {
+			case ovCommand:
+				c := row.cmd
+				return ProjectViewAction{RunCommand: &c}
+			case ovLink:
+				lnk := row.link
+				return ProjectViewAction{OpenLink: &lnk}
+			case ovNote:
+				return ProjectViewAction{OpenNoteID: row.notePath}
+			}
+		}
+	}
+	return ProjectViewAction{}
+}
+
+func (pv *ProjectView) updateFiles(msg tea.KeyPressMsg) ProjectViewAction {
+	switch msg.String() {
+	case "j", "down":
+		if len(pv.entries) > 0 {
+			pv.fileCursor = clampInt(pv.fileCursor+1, 0, len(pv.entries)-1)
+		}
+	case "k", "up":
+		if len(pv.entries) > 0 {
+			pv.fileCursor = clampInt(pv.fileCursor-1, 0, len(pv.entries)-1)
+		}
+	case "f":
+		pv.showHidden = !pv.showHidden
+		pv.refreshFiles()
+	case "o":
+		return ProjectViewAction{OpenExternal: true, SelectedFilePath: pv.SelectedFile()}
+	case "a":
+		if len(pv.entries) > 0 && pv.fileCursor >= 0 && pv.fileCursor < len(pv.entries) {
+			entry := pv.entries[pv.fileCursor]
+			ext := strings.ToLower(filepath.Ext(entry.Name))
+			if !entry.IsDir && (ext == ".md" || ext == ".markdown") {
+				return ProjectViewAction{LinkFileAsNote: entry.Path}
+			}
+		}
+		return ProjectViewAction{CreateNoteDir: pv.curDir}
+	case "backspace", "h", "left":
+		if pv.curDir != pv.runtime.ExpandedPath {
+			parent := filepath.Dir(pv.curDir)
+			if strings.HasPrefix(parent, pv.runtime.ExpandedPath) {
+				pv.curDir = parent
+				pv.fileCursor = 0
+				pv.fileOffset = 0
+				pv.refreshFiles()
+			}
+		}
+	case "enter", "l", "right":
+		if len(pv.entries) > 0 && pv.fileCursor >= 0 && pv.fileCursor < len(pv.entries) {
+			entry := pv.entries[pv.fileCursor]
+			if entry.IsDir {
+				pv.curDir = entry.Path
+				pv.fileCursor = 0
+				pv.fileOffset = 0
+				pv.refreshFiles()
+			} else {
+				pv.openFilePreview(entry.Path)
+			}
+		}
+	}
+	return ProjectViewAction{}
+}
+
+func (pv *ProjectView) updateCommands(msg tea.KeyPressMsg) ProjectViewAction {
+	switch msg.String() {
+	case "a":
+		return ProjectViewAction{OpenModal: ModalAddCommand}
+	case "o":
+		return ProjectViewAction{OpenExternal: true}
+	}
+	cmds := pv.allCommands()
+	if len(cmds) == 0 {
+		return ProjectViewAction{}
+	}
+	pv.cmdCursor = clampInt(pv.cmdCursor, 0, len(cmds)-1)
+	switch msg.String() {
+	case "j", "down":
+		pv.cmdCursor = clampInt(pv.cmdCursor+1, 0, len(cmds)-1)
+	case "k", "up":
+		pv.cmdCursor = clampInt(pv.cmdCursor-1, 0, len(cmds)-1)
+	case "enter":
+		c := cmds[pv.cmdCursor].cmd
+		return ProjectViewAction{RunCommand: &c, SelectedFilePath: pv.SelectedFile()}
+	case "d":
+		item := cmds[pv.cmdCursor]
+		return ProjectViewAction{
+			RemoveCommandID: item.cmd.ID,
+			RemoveCmdGlobal: item.global,
+		}
+	}
+	return ProjectViewAction{}
+}
+
+func (pv *ProjectView) updateLinks(msg tea.KeyPressMsg) ProjectViewAction {
+	switch msg.String() {
+	case "a":
+		return ProjectViewAction{OpenModal: ModalAddLink}
+	}
+	if pv.project == nil || len(pv.project.Links) == 0 {
+		return ProjectViewAction{}
+	}
+	pv.linkCursor = clampInt(pv.linkCursor, 0, len(pv.project.Links)-1)
+	switch msg.String() {
+	case "j", "down":
+		pv.linkCursor = clampInt(pv.linkCursor+1, 0, len(pv.project.Links)-1)
+	case "k", "up":
+		pv.linkCursor = clampInt(pv.linkCursor-1, 0, len(pv.project.Links)-1)
+	case "enter", "o":
+		lnk := pv.project.Links[pv.linkCursor]
+		return ProjectViewAction{OpenLink: &lnk}
+	case "d":
+		return ProjectViewAction{
+			RemoveLinkIndex: pv.linkCursor,
+			HasRemoveLink:   true,
+		}
+	}
+	return ProjectViewAction{}
+}
+
+func (pv *ProjectView) View(styles Styles, focused bool) string {
+	box := styles.Pane
+	if focused {
+		box = styles.PaneFocused
+	}
+	innerW := max(16, pv.width-4)
+	innerH := max(6, pv.height-2)
+
+	if pv.project == nil {
+		empty := lipgloss.JoinVertical(lipgloss.Left,
+			styles.ModalTitle.Render("Bem-vindo ao my-manager"),
+			"",
+			styles.ItemNormal.Render("Gerencie projetos locais, arquivos e notas Markdown em um só lugar."),
+			"",
+			styles.KeyHint.Render("• [a] Adicionar projeto local (ex: ~/code/meu-app)"),
+			styles.KeyHint.Render("• [1] Projetos · [2] Notas · [3] Grafo 2D"),
+			styles.KeyHint.Render("• [/] Buscar · [Ctrl+P] Paleta · [?] Ajuda"),
+		)
+		return box.Width(pv.width).Height(pv.height).Render(empty)
+	}
+
+	p := pv.project
+	titleLine := styles.BadgeProject.Render("◈ "+p.Name) + "  " + styles.ItemMuted.Render(store.ContractHome(p.Path))
+	if !pv.runtime.Exists {
+		titleLine += "  " + styles.ToastErr.Render("[diretório não encontrado]")
+	}
+
+	var metaBits []string
+	if pv.runtime.GitBranch != "" {
+		dirty := ""
+		if pv.runtime.GitDirty {
+			dirty = "*"
+		}
+		metaBits = append(metaBits, styles.BadgePanel.Render("git:"+pv.runtime.GitBranch+dirty))
+	}
+	if len(pv.runtime.Stack) > 0 {
+		metaBits = append(metaBits, styles.ItemMuted.Render(strings.Join(pv.runtime.Stack, " · ")))
+	}
+	for _, t := range p.Tags {
+		metaBits = append(metaBits, styles.BadgeTag.Render("#"+t))
+	}
+	metaLine := strings.Join(metaBits, "  ")
+	if metaLine == "" && p.Description != "" {
+		metaLine = styles.ItemMuted.Render(Truncate(p.Description, innerW))
+	} else if p.Description != "" {
+		metaLine = Truncate(metaLine+"  —  "+p.Description, innerW)
+	}
+
+	tabs := []struct {
+		t     ProjectSubTab
+		label string
+	}{
+		{ProjTabOverview, "Overview"},
+		{ProjTabFiles, "Arquivos"},
+		{ProjTabCommands, fmt.Sprintf("Comandos (%d)", len(pv.allCommands()))},
+		{ProjTabLinks, fmt.Sprintf("Links (%d)", len(p.Links))},
+	}
+	var tabParts []string
+	for _, tb := range tabs {
+		if tb.t == pv.tab {
+			tabParts = append(tabParts, styles.SubTabActive.Render(tb.label))
+		} else {
+			tabParts = append(tabParts, styles.SubTabIdle.Render(tb.label))
+		}
+	}
+	subTabBar := strings.Join(tabParts, "   ") + "   " + styles.ItemMuted.Render("[m] alternar")
+	sep := styles.Divider.Render(strings.Repeat("─", innerW))
+
+	bodyH := max(3, innerH-5)
+	var body string
+	switch pv.tab {
+	case ProjTabOverview:
+		body = pv.renderOverview(styles, innerW, bodyH)
+	case ProjTabFiles:
+		body = pv.renderFiles(styles, innerW, bodyH)
+	case ProjTabCommands:
+		body = pv.renderCommands(styles, innerW, bodyH)
+	case ProjTabLinks:
+		body = pv.renderLinks(styles, innerW, bodyH)
+	}
+
+	content := strings.Join([]string{
+		Truncate(titleLine, innerW),
+		metaLine,
+		Truncate(subTabBar, innerW),
+		sep,
+		body,
+	}, "\n")
+
+	return box.Width(pv.width).Height(pv.height).Render(content)
+}
+
+func (pv *ProjectView) renderOverview(styles Styles, w, h int) string {
+	if len(pv.ovRows) == 0 {
+		return lipgloss.JoinVertical(lipgloss.Left,
+			styles.ItemMuted.Render("Nenhum comando, link ou nota vinculada ainda."),
+			"",
+			styles.KeyHint.Render("[a] Adicionar (comando/link/nota) · [e] editar · [o] abrir externo · [m] aba"),
+		)
+	}
+
+	avail := max(1, h-1)
+	if pv.ovCursor < pv.ovOffset {
+		pv.ovOffset = pv.ovCursor
+	}
+	if pv.ovCursor >= pv.ovOffset+avail {
+		pv.ovOffset = pv.ovCursor - avail + 1
+	}
+
+	var lines []string
+	end := min(len(pv.ovRows), pv.ovOffset+avail)
+	for i := pv.ovOffset; i < end; i++ {
+		row := pv.ovRows[i]
+		if row.kind == ovHeader {
+			lines = append(lines, styles.SectionTitle.Render(row.label))
+			continue
+		}
+		sel := i == pv.ovCursor
+		prefix := "  "
+		if sel {
+			prefix = "▸ "
+		}
+
+		var text string
+		switch row.kind {
+		case ovCommand:
+			modeTag := "[panel]"
+			if row.cmd.Mode == domain.CommandModeDetached {
+				modeTag = "[detached]"
+			}
+			text = fmt.Sprintf("%s%s  %s  %s", prefix, row.cmd.Name, modeTag, row.cmd.Run)
+		case ovLink:
+			text = fmt.Sprintf("%s↗ %s  (%s)", prefix, row.link.Label, row.link.URL)
+		case ovNote:
+			text = fmt.Sprintf("%s● %s", prefix, row.label)
+		}
+
+		text = Truncate(text, w)
+		if sel {
+			lines = append(lines, styles.ItemSelected.Width(w).Render(text))
+		} else {
+			switch row.kind {
+			case ovLink:
+				lines = append(lines, styles.BadgeLink.Render(text))
+			case ovNote:
+				lines = append(lines, styles.BadgeNote.Render(text))
+			default:
+				lines = append(lines, styles.ItemNormal.Render(text))
+			}
+		}
+	}
+
+	for len(lines) < h-1 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, styles.ItemMuted.Render(Truncate("Enter abrir/rodar · [a] add · [d] rem · [e] edit · [o] externo · [m] aba", w)))
+	return strings.Join(lines, "\n")
+}
+
+func (pv *ProjectView) renderFiles(styles Styles, w, h int) string {
+	if !pv.runtime.Exists {
+		return styles.ToastErr.Render("Diretório do projeto não encontrado no disco.")
+	}
+	rel, err := filepath.Rel(pv.runtime.ExpandedPath, pv.curDir)
+	if err != nil || rel == "." {
+		rel = "/"
+	} else {
+		rel = "/" + filepath.ToSlash(rel)
+	}
+
+	if pv.previewOpen {
+		hdr := styles.SectionTitle.Render("Preview: "+pv.previewTitle) + "  " + styles.ItemMuted.Render("[Esc/h fechar · o abrir externo]")
+		return hdr + "\n" + pv.previewVP.View()
+	}
+
+	hiddenLabel := "ocultos: OFF"
+	if pv.showHidden {
+		hiddenLabel = "ocultos: ON"
+	}
+	header := styles.ItemMuted.Render("Dir: "+rel) + "   " + styles.ItemMuted.Render("["+hiddenLabel+" · Enter/h navegar · f ocultos · o externo · a nota]")
+	if len(pv.entries) == 0 {
+		return Truncate(header, w) + "\n\n" + styles.ItemMuted.Render("(diretório vazio)")
+	}
+
+	avail := max(1, h-2)
+	if pv.fileCursor < pv.fileOffset {
+		pv.fileOffset = pv.fileCursor
+	}
+	if pv.fileCursor >= pv.fileOffset+avail {
+		pv.fileOffset = pv.fileCursor - avail + 1
+	}
+
+	lines := []string{Truncate(header, w)}
+	end := min(len(pv.entries), pv.fileOffset+avail)
+	for i := pv.fileOffset; i < end; i++ {
+		e := pv.entries[i]
+		prefix := "  "
+		if i == pv.fileCursor {
+			prefix = "▸ "
+		}
+		var line string
+		if e.IsDir {
+			line = fmt.Sprintf("%s%s/", prefix, e.Name)
+		} else {
+			line = fmt.Sprintf("%s%-34s  %s", prefix, Truncate(e.Name, 34), projects.FormatSize(e.Size))
+		}
+		line = Truncate(line, w)
+		if i == pv.fileCursor {
+			lines = append(lines, styles.ItemSelected.Width(w).Render(line))
+		} else if e.IsDir {
+			lines = append(lines, styles.BadgeProject.Render(line))
+		} else {
+			lines = append(lines, styles.ItemNormal.Render(line))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (pv *ProjectView) renderCommands(styles Styles, w, h int) string {
+	cmds := pv.allCommands()
+	if len(cmds) == 0 {
+		return styles.ItemMuted.Render("Nenhum comando configurado. Pressione [a] para adicionar.")
+	}
+	avail := max(1, h-1)
+	if pv.cmdCursor < pv.cmdOffset {
+		pv.cmdOffset = pv.cmdCursor
+	}
+	if pv.cmdCursor >= pv.cmdOffset+avail {
+		pv.cmdOffset = pv.cmdCursor - avail + 1
+	}
+
+	var lines []string
+	end := min(len(cmds), pv.cmdOffset+avail)
+	for i := pv.cmdOffset; i < end; i++ {
+		item := cmds[i]
+		prefix := "  "
+		if i == pv.cmdCursor {
+			prefix = "▸ "
+		}
+		scope := "projeto"
+		if item.global {
+			scope = "global"
+		}
+		line := Truncate(fmt.Sprintf("%s%-20s [%s] (%s)  %s", prefix, Truncate(item.cmd.Name, 20), item.cmd.Mode, scope, item.cmd.Run), w)
+		if i == pv.cmdCursor {
+			lines = append(lines, styles.ItemSelected.Width(w).Render(line))
+		} else {
+			lines = append(lines, styles.ItemNormal.Render(line))
+		}
+	}
+	for len(lines) < h-1 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, styles.ItemMuted.Render(Truncate("Enter executar · [a] adicionar comando · [d] remover · [m] aba", w)))
+	return strings.Join(lines, "\n")
+}
+
+func (pv *ProjectView) renderLinks(styles Styles, w, h int) string {
+	if pv.project == nil || len(pv.project.Links) == 0 {
+		return styles.ItemMuted.Render("Nenhum link cadastrado neste projeto. Pressione [a] para adicionar.")
+	}
+	avail := max(1, h-1)
+	if pv.linkCursor < pv.linkOffset {
+		pv.linkOffset = pv.linkCursor
+	}
+	if pv.linkCursor >= pv.linkOffset+avail {
+		pv.linkOffset = pv.linkCursor - avail + 1
+	}
+
+	var lines []string
+	end := min(len(pv.project.Links), pv.linkOffset+avail)
+	for i := pv.linkOffset; i < end; i++ {
+		lnk := pv.project.Links[i]
+		prefix := "  "
+		if i == pv.linkCursor {
+			prefix = "▸ "
+		}
+		line := Truncate(fmt.Sprintf("%s↗ %-22s [%s]  %s", prefix, Truncate(lnk.Label, 22), lnk.Kind, lnk.URL), w)
+		if i == pv.linkCursor {
+			lines = append(lines, styles.ItemSelected.Width(w).Render(line))
+		} else {
+			lines = append(lines, styles.BadgeLink.Render(line))
+		}
+	}
+	for len(lines) < h-1 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, styles.ItemMuted.Render(Truncate("Enter/o abrir · [a] adicionar link · [d] remover · [m] aba", w)))
+	return strings.Join(lines, "\n")
+}
