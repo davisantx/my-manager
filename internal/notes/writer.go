@@ -68,12 +68,19 @@ func CreateNote(dir, filename, title string) (string, error) {
 	if filename == "" {
 		return "", errors.New("nome do arquivo é obrigatório")
 	}
+	if filepath.IsAbs(filename) || strings.HasPrefix(filename, "~") || strings.HasPrefix(filename, "/") || strings.HasPrefix(filename, `\`) {
+		return "", errors.New("nome do arquivo deve ser relativo ao diretório de destino")
+	}
 	if !isMarkdownFile(filename) {
 		filename += ".md"
 	}
 
 	fullPath := filepath.Join(dir, filepath.FromSlash(filename))
 	fullPath = store.CanonicalPath(fullPath)
+	rel, err := filepath.Rel(dir, fullPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", errors.New("nome do arquivo não pode escapar do diretório de destino")
+	}
 	if _, err := os.Stat(fullPath); err == nil {
 		return "", fmt.Errorf("já existe uma nota em %s", fullPath)
 	}

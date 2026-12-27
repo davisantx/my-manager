@@ -257,23 +257,24 @@ func normalizeConfig(cfg *domain.WorkspaceConfig) {
 	}
 	cfg.NoteMeta = normalizedMeta
 
+	usedProjIDs := make(map[string]bool, len(cfg.Projects))
 	for i := range cfg.Projects {
-		if cfg.Projects[i].ID == "" {
-			cfg.Projects[i].ID = domain.Slugify(cfg.Projects[i].Name)
+		if strings.TrimSpace(cfg.Projects[i].Name) == "" && strings.TrimSpace(cfg.Projects[i].Path) != "" {
+			cfg.Projects[i].Name = DefaultNameFromPath(cfg.Projects[i].Path)
 		}
+		cfg.Projects[i].ID = uniqueNormalizedID(usedProjIDs, cfg.Projects[i].ID, cfg.Projects[i].Name)
+
+		usedCmdIDs := make(map[string]bool, len(cfg.Projects[i].Commands))
 		for j := range cfg.Projects[i].Commands {
-			if cfg.Projects[i].Commands[j].ID == "" {
-				cfg.Projects[i].Commands[j].ID = domain.Slugify(cfg.Projects[i].Commands[j].Name)
-			}
+			cfg.Projects[i].Commands[j].ID = uniqueNormalizedID(usedCmdIDs, cfg.Projects[i].Commands[j].ID, cfg.Projects[i].Commands[j].Name)
 			if cfg.Projects[i].Commands[j].Mode == "" {
 				cfg.Projects[i].Commands[j].Mode = domain.CommandModePanel
 			}
 		}
 	}
+	usedGlobalIDs := make(map[string]bool, len(cfg.GlobalCommands))
 	for i := range cfg.GlobalCommands {
-		if cfg.GlobalCommands[i].ID == "" {
-			cfg.GlobalCommands[i].ID = domain.Slugify(cfg.GlobalCommands[i].Name)
-		}
+		cfg.GlobalCommands[i].ID = uniqueNormalizedID(usedGlobalIDs, cfg.GlobalCommands[i].ID, cfg.GlobalCommands[i].Name)
 		if cfg.GlobalCommands[i].Mode == "" {
 			cfg.GlobalCommands[i].Mode = domain.CommandModePanel
 		}
@@ -281,6 +282,19 @@ func normalizeConfig(cfg *domain.WorkspaceConfig) {
 			cfg.GlobalCommands[i].Scope = domain.ScopeAny
 		}
 	}
+}
+
+func uniqueNormalizedID(used map[string]bool, rawID, fallbackName string) string {
+	base := strings.TrimSpace(rawID)
+	if base == "" {
+		base = domain.Slugify(fallbackName)
+	}
+	id := base
+	for n := 2; used[id]; n++ {
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+	used[id] = true
+	return id
 }
 
 // Save writes the workspace configuration atomically to disk.

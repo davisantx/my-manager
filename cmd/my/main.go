@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -12,7 +16,7 @@ import (
 	"github.com/davisantx/my-manager/internal/tui"
 )
 
-var version = "0.2.1"
+var version = "0.2.2"
 
 func main() {
 	var (
@@ -72,9 +76,16 @@ func main() {
 		return
 	}
 
+	// Listen for SIGINT, SIGTERM, and SIGHUP (closing terminal tab) so Bubble Tea exits cleanly
+	// and app.Shutdown() terminates and reaps every panel process group before main returns.
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stopSignals()
+
 	app := tui.NewApp(st)
-	prog := tea.NewProgram(app)
-	if _, err := prog.Run(); err != nil {
+	defer app.Shutdown()
+
+	prog := tea.NewProgram(app, tea.WithContext(sigCtx))
+	if _, err := prog.Run(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, tea.ErrProgramKilled) {
 		logging.Error("TUI exited with error", "err", err)
 		fmt.Fprintf(os.Stderr, "erro ao executar TUI: %v (veja %s)\n", err, actualLogPath)
 		os.Exit(1)

@@ -44,6 +44,8 @@ type toastClearMsg struct {
 	seq int
 }
 
+type outputFlushMsg struct{}
+
 // AppModel is the root Bubble Tea v2 model for my-manager.
 type AppModel struct {
 	store  *store.Store
@@ -113,6 +115,11 @@ func NewApp(st *store.Store) *AppModel {
 
 func (a *AppModel) Init() tea.Cmd {
 	return nil
+}
+
+// Shutdown gracefully stops and reaps all running embedded panel commands before process exit.
+func (a *AppModel) Shutdown() {
+	a.outputPanel.Shutdown(1200 * time.Millisecond)
 }
 
 func (a *AppModel) scanWorkspace() workspaceLoadedMsg {
@@ -353,10 +360,20 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case panelEventMsg:
-		a.outputPanel.ApplyEvent(msg.event)
+		needsFlush := a.outputPanel.ApplyEvent(msg.event)
+		var cmds []tea.Cmd
 		if !msg.event.Done && msg.session != nil {
-			return a, waitPanelEventCmd(msg.session)
+			cmds = append(cmds, waitPanelEventCmd(msg.session))
 		}
+		if needsFlush {
+			cmds = append(cmds, tea.Tick(viewportSyncInterval, func(time.Time) tea.Msg {
+				return outputFlushMsg{}
+			}))
+		}
+		return a, tea.Batch(cmds...)
+
+	case outputFlushMsg:
+		a.outputPanel.Flush()
 		return a, nil
 
 	case toastClearMsg:
@@ -366,11 +383,24 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	// Always allow Ctrl+C to cleanly terminate background runs and exit, even inside modals.
-	if kp, ok := msg.(tea.KeyPressMsg); ok && kp.String() == "ctrl+c" {
-		if !a.noteView.IsEditing() {
-			a.outputPanel.CancelAll()
-			return a, tea.Quit
+	// Always allow Ctrl+C to quit cleanly and Ctrl+X to stop running commands even inside modals.
+	if kp, ok := msg.(tea.KeyPressMsg); ok {
+		switch kp.String() {
+		case "ctrl+c":
+			if !a.noteView.IsEditing() {
+				a.outputPanel.CancelAll()
+				return a, tea.Quit
+			}
+		case "ctrl+x":
+			if !a.noteView.IsEditing() {
+				if name, forced, stopped := a.outputPanel.CancelActive(); stopped {
+					a.resize()
+					if forced {
+						return a, a.setToast(fmt.Sprintf("Forçando encerramento de %s (SIGKILL).", name), false)
+					}
+					return a, a.setToast(fmt.Sprintf("Parando %s... (Ctrl+X novamente força SIGKILL)", name), false)
+				}
+			}
 		}
 	}
 
@@ -439,8 +469,12 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.resize()
 		return a, nil
 	case "ctrl+x":
-		if a.outputPanel.CancelActive() {
-			return a, a.setToast("Sinal de parada enviado ao processo.", false)
+		if name, forced, stopped := a.outputPanel.CancelActive(); stopped {
+			a.resize()
+			if forced {
+				return a, a.setToast(fmt.Sprintf("Forçando encerramento de %s (SIGKILL).", name), false)
+			}
+			return a, a.setToast(fmt.Sprintf("Parando %s... (Ctrl+X novamente força SIGKILL)", name), false)
 		}
 		return a, nil
 	case "?":

@@ -140,3 +140,36 @@ func TestScanWorkspaceAndCreateSaveNote(t *testing.T) {
 		t.Fatalf("missing expected notes in scan result")
 	}
 }
+
+func TestCreateNoteBlocksPathTraversal(t *testing.T) {
+	tmp := t.TempDir()
+	notesDir := filepath.Join(tmp, "vault", "notes")
+	if err := os.MkdirAll(notesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	badNames := []string{
+		"../../escaped.md",
+		"sub/../../escaped.md",
+		"../sibling.md",
+		"/tmp/abs-escaped.md",
+		"~/home-escaped.md",
+	}
+	for _, bad := range badNames {
+		if p, err := CreateNote(notesDir, bad, "Bad"); err == nil {
+			t.Fatalf("expected error for traversal filename %q, but created %q", bad, p)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "escaped.md")); err == nil {
+		t.Fatalf("escaped file must not exist outside notesDir")
+	}
+
+	// Legitimate nested subdirectory inside notesDir must still work.
+	okPath, err := CreateNote(notesDir, "sub/valid.md", "Valid")
+	if err != nil {
+		t.Fatalf("expected nested relative note to succeed, got error: %v", err)
+	}
+	if _, err := os.Stat(okPath); err != nil {
+		t.Fatalf("expected created nested note to exist: %v", err)
+	}
+}

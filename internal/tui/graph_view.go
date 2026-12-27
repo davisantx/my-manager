@@ -55,7 +55,7 @@ func (gv *GraphView) SetSize(w, h int) {
 
 func (gv *GraphView) SetGraph(g *graph.Graph, focusID string) {
 	gv.fullGraph = g
-	if focusID != "" {
+	if g != nil && focusID != "" {
 		if _, ok := g.Node(focusID); ok {
 			gv.selectedID = focusID
 		}

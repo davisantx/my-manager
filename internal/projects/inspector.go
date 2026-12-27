@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -89,15 +90,29 @@ func detectGit(dir string) (branch string, dirty bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
 	defer cancel()
 
-	branchOut, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	branchOut, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
 	if err == nil {
 		branch = strings.TrimSpace(string(branchOut))
 	}
-	statusOut, err := exec.CommandContext(ctx, "git", "-C", dir, "status", "--porcelain").Output()
+	statusOut, err := runGit(ctx, dir, "status", "--porcelain")
 	if err == nil && len(bytes.TrimSpace(statusOut)) > 0 {
 		dirty = true
 	}
 	return branch, dirty
+}
+
+func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	fullArgs := append([]string{"-C", dir}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 200 * time.Millisecond
+	return cmd.Output()
 }
 
 func hasGitRepo(dir string) bool {

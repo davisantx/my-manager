@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -31,6 +32,8 @@ func keyMsg(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}
 	case "ctrl+c":
 		return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	case "ctrl+x":
+		return tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl}
 	default:
 		rs := []rune(s)
 		return tea.KeyPressMsg{Code: rs[0], Text: s}
@@ -693,6 +696,100 @@ func TestDenseGraphAutoZoomAndCameraFollow(t *testing.T) {
 	app.Update(keyMsg("f"))
 	if len(app.graphView.nodes) != 6 {
 		t.Fatalf("expected Connected filter to show only 6 linked notes, got %d", len(app.graphView.nodes))
+	}
+}
+
+func TestCtrlXStopsBackgroundRunAndForceKillsOnSecondPress(t *testing.T) {
+	tmp := t.TempDir()
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(st)
+
+	// Run 1: long stubborn process ignoring SIGTERM.
+	app.executeCommand(domain.Command{Name: "Stubborn", Run: "trap '' TERM; sleep 30", Mode: domain.CommandModePanel}, runner.ContextVars{Dir: tmp})
+	// Run 2: fast command that finishes and becomes Active.
+	app.executeCommand(domain.Command{Name: "Fast", Run: "echo fast", Mode: domain.CommandModePanel}, runner.ContextVars{Dir: tmp})
+	for ev := range app.outputPanel.Runs[1].Session.Events {
+		app.Update(panelEventMsg{event: ev, session: nil})
+	}
+	if app.outputPanel.Active != 1 {
+		t.Fatalf("expected Active=1 (Fast), got %d", app.outputPanel.Active)
+	}
+
+	// First Ctrl+X must locate Run 0 (even though Run 1 is Active) and start stopping it.
+	app.Update(keyMsg("ctrl+x"))
+	if app.outputPanel.Active != 0 {
+		t.Fatalf("expected Ctrl+X to switch focus to running command 0, got Active=%d", app.outputPanel.Active)
+	}
+	if !app.outputPanel.Runs[0].Session.Stopping() {
+		t.Fatalf("expected Run 0 to be marked Stopping after first Ctrl+X")
+	}
+
+	// Second Ctrl+X forces immediate SIGKILL.
+	app.Update(keyMsg("ctrl+x"))
+	if !strings.Contains(app.toastText, "SIGKILL") {
+		t.Fatalf("expected second Ctrl+X toast to mention SIGKILL, got %q", app.toastText)
+	}
+	if !app.outputPanel.Runs[0].Session.Wait(1 * time.Second) {
+		t.Fatalf("expected Run 0 to terminate immediately after second Ctrl+X ForceKill")
+	}
+
+	// Shutdown must also synchronously reap any stubborn processes.
+	app.executeCommand(domain.Command{Name: "Stubborn2", Run: "trap '' TERM; sleep 30", Mode: domain.CommandModePanel}, runner.ContextVars{Dir: tmp})
+	app.Shutdown()
+	if !app.outputPanel.Runs[2].Session.Wait(200 * time.Millisecond) {
+		t.Fatalf("expected Shutdown() to synchronously terminate and reap all running commands")
+	}
+}
+
+func TestOutputPanelHighThroughputNoQuadraticFreeze(t *testing.T) {
+	// Exact workload from peer report: 800 chunks x 4 KiB = 3.2 MB (both single-line minified and multi-line).
+	for _, tc := range []struct {
+		name  string
+		chunk string
+	}{
+		{"single-long-line", strings.Repeat("0123456789abcdef", 256)},
+		{"multi-line", strings.Repeat("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewOutputPanel()
+			p.SetSize(100, 14)
+			p.StartRun("Flood", &runner.PanelSession{
+				RunID:   "run-flood",
+				Command: "flood",
+				Started: time.Now(),
+			})
+
+			start := time.Now()
+			for i := 0; i < 800; i++ {
+				p.ApplyEvent(runner.PanelEvent{RunID: "run-flood", Chunk: tc.chunk})
+			}
+			p.ApplyEvent(runner.PanelEvent{RunID: "run-flood", Done: true, ExitCode: 0, Duration: time.Since(start)})
+			p.Flush()
+			elapsed := time.Since(start)
+
+			if elapsed > 1*time.Second {
+				t.Fatalf("OutputPanel regressed to slowdown on 3.2MB (%s): took %v (max 1s)", tc.name, elapsed)
+			}
+			run := p.CurrentRun()
+			if !run.Truncated {
+				t.Fatalf("expected 3.2MB run to cap and flag Truncated")
+			}
+			if !strings.Contains(run.Output.String(), "output truncado") {
+				t.Fatalf("expected truncation notice in output")
+			}
+		})
+	}
+}
+
+func TestGraphViewSetGraphNilSafe(t *testing.T) {
+	gv := NewGraphView()
+	// Must not panic when g is nil even with non-empty focusID.
+	gv.SetGraph(nil, "note:/tmp/does-not-exist.md")
+	if _, ok := gv.SelectedNode(); ok {
+		t.Fatalf("expected no selected node for nil graph")
 	}
 }
 

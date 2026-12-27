@@ -88,7 +88,7 @@ type NoteView struct {
 
 func NewNoteView() NoteView {
 	vp := viewport.New(viewport.WithWidth(60), viewport.WithHeight(16))
-	vp.SoftWrap = true
+	vp.SoftWrap = false
 
 	ta := textarea.New()
 	ta.Placeholder = "Escreva sua nota em Markdown... (Ctrl+S salvar · Esc sair)"
@@ -212,8 +212,8 @@ func (nv *NoteView) renderPreview(resetScroll bool) {
 	nv.cacheModTime = nv.note.ModTime
 	nv.cacheLen = len(nv.note.Body)
 	nv.cacheWidth = innerW
-	nv.cacheBody = rendered
-	nv.vp.SetContent(rendered)
+	nv.cacheBody = WrapLinear(rendered, innerW)
+	nv.vp.SetContent(nv.cacheBody)
 	if resetScroll {
 		nv.vp.GotoTop()
 	}

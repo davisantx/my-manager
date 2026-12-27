@@ -176,3 +176,49 @@ func TestAutoNameFromDirectoryWhenEmpty(t *testing.T) {
 		t.Fatalf("expected auto note source name %q, got %+v", "minhas-notas", s.Config.NoteSources)
 	}
 }
+
+func TestNormalizeConfigDeduplicatesManualDuplicateIDs(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "workspace.yaml")
+	rawYAML := `version: 1
+projects:
+  - name: Meu App
+    path: /tmp/app-1
+  - name: Meu App
+    path: /tmp/app-2
+  - id: custom
+    name: Outro
+    path: /tmp/app-3
+  - id: custom
+    name: Outro 2
+    path: /tmp/app-4
+global_commands:
+  - id: build
+    name: Build 1
+    run: echo 1
+  - id: build
+    name: Build 2
+    run: echo 2
+`
+	if err := os.WriteFile(cfgPath, []byte(rawYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, _, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	seenProj := map[string]bool{}
+	for _, p := range s.Config.Projects {
+		if seenProj[p.ID] {
+			t.Fatalf("duplicate project ID %q after normalizeConfig: %+v", p.ID, s.Config.Projects)
+		}
+		seenProj[p.ID] = true
+		if found, idx := s.FindProject(p.ID); idx == -1 || found.Path != p.Path {
+			t.Fatalf("FindProject(%q) returned wrong project: %+v", p.ID, found)
+		}
+	}
+	if s.Config.GlobalCommands[0].ID == s.Config.GlobalCommands[1].ID {
+		t.Fatalf("expected unique global command IDs, got %+v", s.Config.GlobalCommands)
+	}
+}

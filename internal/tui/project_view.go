@@ -116,9 +116,9 @@ type ProjectView struct {
 
 func NewProjectView() ProjectView {
 	vp := viewport.New(viewport.WithWidth(50), viewport.WithHeight(10))
-	vp.SoftWrap = true
+	vp.SoftWrap = false
 	rvp := viewport.New(viewport.WithWidth(50), viewport.WithHeight(14))
-	rvp.SoftWrap = true
+	rvp.SoftWrap = false
 	return ProjectView{
 		previewVP: vp,
 		readmeVP:  rvp,
@@ -321,8 +321,8 @@ func (pv *ProjectView) renderReadme(resetScroll bool) {
 	pv.readmeCacheMod = info.ModTime()
 	pv.readmeCacheSize = info.Size()
 	pv.readmeCacheW = innerW
-	pv.readmeCacheBody = rendered
-	pv.readmeVP.SetContent(rendered)
+	pv.readmeCacheBody = WrapLinear(rendered, innerW)
+	pv.readmeVP.SetContent(pv.readmeCacheBody)
 	if resetScroll {
 		pv.readmeVP.GotoTop()
 	}
@@ -437,7 +437,7 @@ func (pv *ProjectView) openFilePreview(path string) {
 				}
 			}
 		}
-		pv.previewVP.SetContent(rendered)
+		pv.previewVP.SetContent(WrapLinear(rendered, pv.previewVP.Width()))
 	}
 	pv.previewVP.GotoTop()
 }

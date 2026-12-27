@@ -178,6 +178,15 @@ func Truncate(s string, maxWidth int) string {
 	return ansi.Truncate(s, maxWidth, "…")
 }
 
+// WrapLinear wraps text to width in linear O(N) time while preserving ANSI escape codes.
+// Using this before viewport.SetContent avoids bubbles/v2 viewport's O(L^2) SoftWrap on very long lines.
+func WrapLinear(s string, width int) string {
+	if width <= 0 || s == "" {
+		return s
+	}
+	return ansi.Hardwrap(s, width, true)
+}
+
 func clampInt(v, lo, hi int) int {
 	if hi < lo {
 		return lo
