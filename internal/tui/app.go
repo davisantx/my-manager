@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/davisantx/my-manager/internal/domain"
 	"github.com/davisantx/my-manager/internal/graph"
+	"github.com/davisantx/my-manager/internal/logging"
 	"github.com/davisantx/my-manager/internal/notes"
 	"github.com/davisantx/my-manager/internal/projects"
 	"github.com/davisantx/my-manager/internal/runner"
@@ -245,6 +247,9 @@ func (a *AppModel) resize() {
 }
 
 func (a *AppModel) setToast(msg string, isErr bool) tea.Cmd {
+	if isErr {
+		logging.Error("ui error", "msg", msg)
+	}
 	a.toastText = msg
 	a.toastErr = isErr
 	a.toastSeq++
@@ -770,6 +775,19 @@ func (a *AppModel) handleProjectAction(act ProjectViewAction) tea.Cmd {
 	if act.CreateNoteDir != "" {
 		return a.openCreateNoteModalIn(act.CreateNoteDir)
 	}
+	if act.CreateReadmeDir != "" {
+		title := "README"
+		if p, idx := a.store.FindProject(a.activeProjectID); idx != -1 && p != nil {
+			title = p.Name
+		}
+		created, err := notes.CreateNote(act.CreateReadmeDir, "README.md", title)
+		if err != nil {
+			return a.setToast("Erro ao criar README.md: "+err.Error(), true)
+		}
+		a.applyLoadedData(a.scanWorkspace())
+		a.projectView.OpenReadme()
+		return a.setToast("Criado "+store.ContractHome(created), false)
+	}
 	if act.ContextAdd {
 		return a.openContextAddMenu(false)
 	}
@@ -856,6 +874,8 @@ func (a *AppModel) openModalByKind(kind ModalKind) tea.Cmd {
 		return a.openCreateNoteModalIn("")
 	case ModalAddCommand:
 		return a.openAddCommandModal()
+	case ModalTreeDepth:
+		return a.openTreeDepthModal()
 	case ModalAddLink:
 		return a.openAddLinkModal()
 	case ModalLinkRelation:
@@ -952,6 +972,8 @@ func (a *AppModel) openCommandPalette() tea.Cmd {
 	}
 
 	actions := []PickerItem{
+		{ID: "act:read-readme", Kind: "ação", Title: "Ler README.md do Projeto", Subtitle: "Visualizar README.md renderizado em Markdown"},
+		{ID: "act:tree-depth", Kind: "panel", Title: "Árvore de Arquivos (tree -L ...)", Subtitle: "Escolher profundidade -L e ver árvore no Output Panel"},
 		{ID: "act:add-project", Kind: "ação", Title: "Adicionar referência de Projeto", Subtitle: "Registrar diretório local"},
 		{ID: "act:add-note-source", Kind: "ação", Title: "Adicionar pasta/arquivo de Notas", Subtitle: "Referenciar arquivos .md locais"},
 		{ID: "act:create-note", Kind: "ação", Title: "Criar nova Nota Markdown", Subtitle: "Novo arquivo .md local"},
@@ -959,6 +981,8 @@ func (a *AppModel) openCommandPalette() tea.Cmd {
 		{ID: "act:add-link", Kind: "ação", Title: "Adicionar Link de Metadados", Subtitle: "URL ou arquivo local"},
 		{ID: "act:link-relation", Kind: "ação", Title: "Vincular Relação (Nota ↔ Projeto/Nota)", Subtitle: "Conectar no grafo"},
 		{ID: "act:open-graph", Kind: "ação", Title: "Abrir Grafo 2D (Braille)", Subtitle: "Visualizar conexões estilo Obsidian"},
+		{ID: "act:view-logs", Kind: "panel", Title: "Ver logs.txt (Output Panel)", Subtitle: store.ContractHome(logging.Path())},
+		{ID: "act:open-logs", Kind: "detached", Title: "Abrir logs.txt no editor", Subtitle: store.ContractHome(logging.Path())},
 		{ID: "act:reload", Kind: "ação", Title: "Reescanear Projetos e Notas", Subtitle: "Atualizar disco e grafo"},
 	}
 	items = append(items, actions...)
@@ -1184,8 +1208,28 @@ func (a *AppModel) openLinkRelationForNote(noteID string) tea.Cmd {
 	return a.modal.OpenPicker(ModalLinkRelation, "Vincular Nota a Projeto ou Outra Nota", "Filtrar projetos e notas...", items)
 }
 
+func (a *AppModel) openTreeDepthModal() tea.Cmd {
+	if a.activeProjectID == "" {
+		return a.setToast("Selecione um projeto primeiro.", true)
+	}
+	return a.modal.OpenForm(ModalTreeDepth, "Árvore de Arquivos (tree -L)", "Executa tree no diretório do projeto dentro do Output Panel.", []FieldSpec{
+		{Label: "Profundidade (-L)", Placeholder: "ex: 2, 3, 4, 5", Value: "3"},
+		{Label: "Mostrar arquivos ocultos (-a)", Options: []string{"não", "sim"}, OptionIndex: 0},
+	})
+}
+
 func (a *AppModel) dispatchActionID(id string) tea.Cmd {
 	switch id {
+	case "act:read-readme":
+		if a.activeProjectID == "" {
+			return a.setToast("Selecione um projeto para ler o README.md.", true)
+		}
+		a.mode = ViewProjects
+		a.focus = FocusMain
+		a.projectView.OpenReadme()
+		return nil
+	case "act:tree-depth":
+		return a.openTreeDepthModal()
 	case "act:add-project":
 		return a.openAddProjectModal()
 	case "act:add-note-source":
@@ -1202,6 +1246,10 @@ func (a *AppModel) dispatchActionID(id string) tea.Cmd {
 		a.mode = ViewGraph
 		a.focus = FocusMain
 		a.syncSubViews()
+	case "act:view-logs":
+		return a.viewLogsInPanel()
+	case "act:open-logs":
+		return a.openLogsExternal()
 	case "act:reload":
 		return tea.Batch(a.reloadWorkspaceCmd(), a.setToast("Workspace reescaneado.", false))
 	}
@@ -1365,6 +1413,33 @@ func (a *AppModel) handleModalSubmit(res ModalResult) tea.Cmd {
 		a.modal.Close()
 		return tea.Batch(a.reloadWorkspaceCmd(), a.setToast("Comando "+cmdSpec.Name+" salvo!", false))
 
+	case ModalTreeDepth:
+		depthStr, showAll := res.Values[0], res.Values[1]
+		depth, err := strconv.Atoi(strings.TrimSpace(depthStr))
+		if err != nil || depth < 1 || depth > 20 {
+			a.modal.SetError("Informe uma profundidade entre 1 e 20.")
+			return nil
+		}
+		a.modal.Close()
+		extra := ""
+		if showAll == "sim" {
+			extra = " -a"
+		}
+		cmdSpec := domain.Command{
+			ID:   "project-tree-custom",
+			Name: fmt.Sprintf("Árvore (tree -L %d)", depth),
+			Run:  fmt.Sprintf("tree -L %d%s -I '.git|node_modules|vendor|target|.venv|__pycache__|dist|build' {{dir}}", depth, extra),
+			Mode: domain.CommandModePanel,
+		}
+		var vars runner.ContextVars
+		if p, idx := a.store.FindProject(a.activeProjectID); idx != -1 {
+			pDir := store.CanonicalPath(p.Path)
+			vars = runner.ContextVars{Path: pDir, Dir: pDir, Name: p.Name}
+		} else {
+			vars = a.currentContextVars("")
+		}
+		return a.executeCommand(cmdSpec, vars)
+
 	case ModalAddLink:
 		label, urlVal, kind := res.Values[0], res.Values[1], res.Values[2]
 		lnk := domain.Link{Label: label, URL: urlVal, Kind: kind}
@@ -1410,6 +1485,46 @@ func (a *AppModel) handleModalSubmit(res ModalResult) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (a *AppModel) openLogsExternal() tea.Cmd {
+	lp := a.ensureLogFile()
+	vars := runner.ContextVars{
+		Path: lp,
+		Dir:  filepath.Dir(lp),
+		Name: filepath.Base(lp),
+		File: lp,
+	}
+	editor := strings.TrimSpace(a.store.Config.Settings.Editor)
+	if editor == "" {
+		editor = "zed"
+	}
+	return a.executeCommand(quickEditorCommand(editor, vars), vars)
+}
+
+func (a *AppModel) viewLogsInPanel() tea.Cmd {
+	lp := a.ensureLogFile()
+	vars := runner.ContextVars{
+		Path: lp,
+		Dir:  filepath.Dir(lp),
+		Name: filepath.Base(lp),
+		File: lp,
+	}
+	return a.executeCommand(domain.Command{
+		ID:   "view-logs",
+		Name: "logs.txt",
+		Run:  "tail -n 200 {{path}}",
+		Mode: domain.CommandModePanel,
+	}, vars)
+}
+
+func (a *AppModel) ensureLogFile() string {
+	lp := logging.Path()
+	if _, err := os.Stat(lp); err != nil {
+		_ = os.MkdirAll(filepath.Dir(lp), 0o755)
+		_ = os.WriteFile(lp, []byte(""), 0o644)
+	}
+	return lp
 }
 
 func parseCommaTags(raw string) []string {

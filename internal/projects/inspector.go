@@ -200,6 +200,30 @@ func looksBinary(data []byte) bool {
 	return false
 }
 
+// FindReadme locates a README file in the root of dir (case-insensitive preference for README.md).
+func FindReadme(dir string) string {
+	dir = store.CanonicalPath(dir)
+	if dir == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	priorities := []string{"readme.md", "readme.markdown", "readme.txt", "readme"}
+	for _, want := range priorities {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if strings.ToLower(e.Name()) == want {
+				return filepath.Join(dir, e.Name())
+			}
+		}
+	}
+	return ""
+}
+
 // FormatSize renders a human-friendly compact byte size string.
 func FormatSize(bytes int64) string {
 	switch {

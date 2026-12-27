@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/logging"
 	"github.com/davisantx/my-manager/internal/store"
 )
 
@@ -70,10 +71,14 @@ func ScanWorkspace(cfg domain.WorkspaceConfig) ([]domain.Note, []*TreeNode, erro
 		}
 		info, err := os.Stat(canon)
 		if err != nil || info.IsDir() {
+			if err != nil {
+				logging.Warn("failed to stat note file", "path", canon, "err", err)
+			}
 			return nil
 		}
 		raw, err := os.ReadFile(canon)
 		if err != nil {
+			logging.Warn("failed to read note file", "path", canon, "err", err)
 			return nil
 		}
 
@@ -92,6 +97,7 @@ func ScanWorkspace(cfg domain.WorkspaceConfig) ([]domain.Note, []*TreeNode, erro
 		}
 		info, err := os.Stat(srcPath)
 		if err != nil {
+			logging.Warn("note source path not accessible", "path", srcPath, "err", err)
 			continue
 		}
 		srcName := strings.TrimSpace(src.Name)

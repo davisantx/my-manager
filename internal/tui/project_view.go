@@ -2,11 +2,14 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2"
 	"charm.land/lipgloss/v2"
 
 	"github.com/davisantx/my-manager/internal/domain"
@@ -19,15 +22,19 @@ type ProjectSubTab int
 
 const (
 	ProjTabOverview ProjectSubTab = iota
+	ProjTabReadme
 	ProjTabFiles
 	ProjTabCommands
 	ProjTabLinks
 )
 
+const projectSubTabCount = 5
+
 type overviewRowKind int
 
 const (
 	ovHeader overviewRowKind = iota
+	ovReadme
 	ovCommand
 	ovLink
 	ovNote
@@ -57,11 +64,12 @@ type ProjectViewAction struct {
 	HasRemoveLink    bool
 	LinkFileAsNote   string
 	CreateNoteDir    string
+	CreateReadmeDir  string
 	ContextAdd       bool
 	OpenModal        ModalKind
 }
 
-// ProjectView renders the selected project's overview, file explorer, commands, and links.
+// ProjectView renders the selected project's overview, README reader, file explorer, commands, and links.
 type ProjectView struct {
 	project        *domain.Project
 	runtime        domain.ProjectRuntime
@@ -74,6 +82,14 @@ type ProjectView struct {
 	ovRows   []overviewRow
 	ovCursor int
 	ovOffset int
+
+	// README reader state
+	readmePath      string
+	readmeVP        viewport.Model
+	readmeCachePath string
+	readmeCacheMod  time.Time
+	readmeCacheW    int
+	readmeCacheBody string
 
 	// File explorer state
 	curDir       string
@@ -99,28 +115,47 @@ type ProjectView struct {
 func NewProjectView() ProjectView {
 	vp := viewport.New(viewport.WithWidth(50), viewport.WithHeight(10))
 	vp.SoftWrap = true
+	rvp := viewport.New(viewport.WithWidth(50), viewport.WithHeight(14))
+	rvp.SoftWrap = true
 	return ProjectView{
 		previewVP: vp,
+		readmeVP:  rvp,
 	}
 }
 
 func (pv *ProjectView) SetSize(w, h int) {
 	pv.width = w
 	pv.height = h
-	pv.previewVP.SetWidth(max(12, w-6))
+	innerW := max(12, w-6)
+	pv.previewVP.SetWidth(innerW)
 	pv.previewVP.SetHeight(max(4, h-9))
+	pv.readmeVP.SetWidth(max(16, w-4))
+	pv.readmeVP.SetHeight(max(4, h-8))
+	if pv.readmePath != "" && pv.readmeCacheW != max(16, w-4) {
+		pv.renderReadme(false)
+	}
 }
 
 func (pv *ProjectView) CycleTab(delta int) {
-	next := (int(pv.tab) + delta) % 4
+	next := (int(pv.tab) + delta) % projectSubTabCount
 	if next < 0 {
-		next += 4
+		next += projectSubTabCount
 	}
 	pv.tab = ProjectSubTab(next)
 	pv.previewOpen = false
-	if pv.tab == ProjTabFiles {
+	switch pv.tab {
+	case ProjTabReadme:
+		pv.refreshReadme(false)
+	case ProjTabFiles:
 		pv.refreshFiles()
 	}
+}
+
+// OpenReadme jumps directly to the README sub-tab and refreshes its rendered content.
+func (pv *ProjectView) OpenReadme() {
+	pv.tab = ProjTabReadme
+	pv.previewOpen = false
+	pv.refreshReadme(true)
 }
 
 func (pv *ProjectView) SetProject(p *domain.Project, rt domain.ProjectRuntime, globals []domain.Command, linkedNotes []graph.Node, showHidden bool) {
@@ -135,6 +170,7 @@ func (pv *ProjectView) SetProject(p *domain.Project, rt domain.ProjectRuntime, g
 		pv.ovRows = nil
 		pv.entries = nil
 		pv.curDir = ""
+		pv.readmePath = ""
 		pv.previewOpen = false
 		return
 	}
@@ -152,12 +188,16 @@ func (pv *ProjectView) SetProject(p *domain.Project, rt domain.ProjectRuntime, g
 	if pv.curDir == "" {
 		pv.curDir = rt.ExpandedPath
 	}
+	pv.refreshReadme(!sameProj)
 	pv.refreshOverview()
 	pv.refreshFiles()
 }
 
-// SelectedFile returns the currently highlighted file path when inside the Files tab.
+// SelectedFile returns the currently focused file path when inside Files or README tabs.
 func (pv *ProjectView) SelectedFile() string {
+	if pv.tab == ProjTabReadme && pv.readmePath != "" {
+		return pv.readmePath
+	}
 	if pv.tab != ProjTabFiles {
 		return ""
 	}
@@ -201,16 +241,94 @@ func (pv *ProjectView) allCommands() []struct {
 	return out
 }
 
+func (pv *ProjectView) refreshReadme(resetScroll bool) {
+	if pv.project == nil || !pv.runtime.Exists {
+		pv.readmePath = ""
+		return
+	}
+	pv.readmePath = projects.FindReadme(pv.runtime.ExpandedPath)
+	if pv.readmePath != "" {
+		pv.renderReadme(resetScroll)
+	}
+}
+
+func (pv *ProjectView) renderReadme(resetScroll bool) {
+	if pv.readmePath == "" {
+		return
+	}
+	info, err := os.Stat(pv.readmePath)
+	if err != nil {
+		pv.readmeVP.SetContent("Erro ao ler README: " + err.Error())
+		return
+	}
+	innerW := max(20, pv.width-4)
+	if pv.readmeCachePath == pv.readmePath && pv.readmeCacheMod.Equal(info.ModTime()) && pv.readmeCacheW == innerW && pv.readmeCacheBody != "" {
+		pv.readmeVP.SetContent(pv.readmeCacheBody)
+		if resetScroll {
+			pv.readmeVP.GotoTop()
+		}
+		return
+	}
+
+	txt, isBin, trunc, rerr := projects.ReadFilePreview(pv.readmePath, 256*1024)
+	if rerr != nil {
+		pv.readmeVP.SetContent("Erro ao ler README: " + rerr.Error())
+		return
+	}
+	if isBin {
+		pv.readmeVP.SetContent("[README binário — pressione [o] para abrir em um app externo]")
+		return
+	}
+	if strings.TrimSpace(txt) == "" {
+		txt = "_(README vazio — pressione `o` para editar no editor externo)_"
+	}
+	if trunc {
+		txt += "\n\n_(conteúdo truncado em 256KB)_"
+	}
+
+	rendered := txt
+	if isMarkdownPath(pv.readmePath) {
+		if r, gerr := glamour.NewTermRenderer(
+			glamour.WithStandardStyle("dark"),
+			glamour.WithWordWrap(max(20, innerW-2)),
+		); gerr == nil {
+			if out, oerr := r.Render(txt); oerr == nil {
+				rendered = strings.TrimSpace(out)
+			}
+		}
+	}
+
+	pv.readmeCachePath = pv.readmePath
+	pv.readmeCacheMod = info.ModTime()
+	pv.readmeCacheW = innerW
+	pv.readmeCacheBody = rendered
+	pv.readmeVP.SetContent(rendered)
+	if resetScroll {
+		pv.readmeVP.GotoTop()
+	}
+}
+
+func isMarkdownPath(p string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	return ext == ".md" || ext == ".markdown"
+}
+
 func (pv *ProjectView) refreshOverview() {
 	var rows []overviewRow
 	if pv.project == nil {
 		pv.ovRows = nil
 		return
 	}
+	if pv.readmePath != "" {
+		rows = append(rows,
+			overviewRow{kind: ovHeader, label: "Documentação"},
+			overviewRow{kind: ovReadme, label: "Ler " + filepath.Base(pv.readmePath)},
+		)
+	}
 	cmds := pv.allCommands()
 	if len(cmds) > 0 {
 		rows = append(rows, overviewRow{kind: ovHeader, label: "Comandos Rápidos"})
-		limit := min(len(cmds), 6)
+		limit := min(len(cmds), 8)
 		for i := 0; i < limit; i++ {
 			rows = append(rows, overviewRow{
 				kind:      ovCommand,
@@ -288,7 +406,18 @@ func (pv *ProjectView) openFilePreview(path string) {
 		if trunc {
 			txt += "\n\n[... conteúdo truncado em 64KB ...]"
 		}
-		pv.previewVP.SetContent(txt)
+		rendered := txt
+		if isMarkdownPath(path) {
+			if r, gerr := glamour.NewTermRenderer(
+				glamour.WithStandardStyle("dark"),
+				glamour.WithWordWrap(max(20, pv.previewVP.Width()-2)),
+			); gerr == nil {
+				if out, oerr := r.Render(txt); oerr == nil {
+					rendered = strings.TrimSpace(out)
+				}
+			}
+		}
+		pv.previewVP.SetContent(rendered)
 	}
 	pv.previewVP.GotoTop()
 }
@@ -315,7 +444,7 @@ func (pv *ProjectView) Update(msg tea.KeyPressMsg) ProjectViewAction {
 		case "k", "up":
 			pv.previewVP.ScrollUp(1)
 			return ProjectViewAction{}
-		case "pgdown", "ctrl+d":
+		case "pgdown", "ctrl+d", " ":
 			pv.previewVP.HalfPageDown()
 			return ProjectViewAction{}
 		case "pgup", "ctrl+u":
@@ -339,12 +468,40 @@ func (pv *ProjectView) Update(msg tea.KeyPressMsg) ProjectViewAction {
 	switch pv.tab {
 	case ProjTabOverview:
 		return pv.updateOverview(msg)
+	case ProjTabReadme:
+		return pv.updateReadme(msg)
 	case ProjTabFiles:
 		return pv.updateFiles(msg)
 	case ProjTabCommands:
 		return pv.updateCommands(msg)
 	case ProjTabLinks:
 		return pv.updateLinks(msg)
+	}
+	return ProjectViewAction{}
+}
+
+func (pv *ProjectView) updateReadme(msg tea.KeyPressMsg) ProjectViewAction {
+	switch msg.String() {
+	case "j", "down":
+		pv.readmeVP.ScrollDown(1)
+	case "k", "up":
+		pv.readmeVP.ScrollUp(1)
+	case "pgdown", "ctrl+d", " ":
+		pv.readmeVP.HalfPageDown()
+	case "pgup", "ctrl+u":
+		pv.readmeVP.HalfPageUp()
+	case "G":
+		pv.readmeVP.GotoBottom()
+	case "o":
+		if pv.readmePath != "" {
+			return ProjectViewAction{OpenExternal: true, SelectedFilePath: pv.readmePath}
+		}
+		return ProjectViewAction{OpenExternal: true}
+	case "a":
+		if pv.readmePath == "" && pv.runtime.Exists {
+			return ProjectViewAction{CreateReadmeDir: pv.runtime.ExpandedPath}
+		}
+		return ProjectViewAction{ContextAdd: true}
 	}
 	return ProjectViewAction{}
 }
@@ -358,9 +515,15 @@ func (pv *ProjectView) updateOverview(msg tea.KeyPressMsg) ProjectViewAction {
 	case "a":
 		return ProjectViewAction{ContextAdd: true}
 	case "o":
-		if pv.ovCursor >= 0 && pv.ovCursor < len(pv.ovRows) && pv.ovRows[pv.ovCursor].kind == ovLink {
-			lnk := pv.ovRows[pv.ovCursor].link
-			return ProjectViewAction{OpenLink: &lnk}
+		if pv.ovCursor >= 0 && pv.ovCursor < len(pv.ovRows) {
+			row := pv.ovRows[pv.ovCursor]
+			if row.kind == ovLink {
+				lnk := row.link
+				return ProjectViewAction{OpenLink: &lnk}
+			}
+			if row.kind == ovReadme && pv.readmePath != "" {
+				return ProjectViewAction{OpenExternal: true, SelectedFilePath: pv.readmePath}
+			}
 		}
 		return ProjectViewAction{OpenExternal: true}
 	case "d":
@@ -377,6 +540,9 @@ func (pv *ProjectView) updateOverview(msg tea.KeyPressMsg) ProjectViewAction {
 		if pv.ovCursor >= 0 && pv.ovCursor < len(pv.ovRows) {
 			row := pv.ovRows[pv.ovCursor]
 			switch row.kind {
+			case ovReadme:
+				pv.OpenReadme()
+				return ProjectViewAction{}
 			case ovCommand:
 				c := row.cmd
 				return ProjectViewAction{RunCommand: &c}
@@ -409,8 +575,7 @@ func (pv *ProjectView) updateFiles(msg tea.KeyPressMsg) ProjectViewAction {
 	case "a":
 		if len(pv.entries) > 0 && pv.fileCursor >= 0 && pv.fileCursor < len(pv.entries) {
 			entry := pv.entries[pv.fileCursor]
-			ext := strings.ToLower(filepath.Ext(entry.Name))
-			if !entry.IsDir && (ext == ".md" || ext == ".markdown") {
+			if !entry.IsDir && isMarkdownPath(entry.Name) {
 				return ProjectViewAction{LinkFileAsNote: entry.Path}
 			}
 		}
@@ -550,6 +715,7 @@ func (pv *ProjectView) View(styles Styles, focused bool) string {
 		label string
 	}{
 		{ProjTabOverview, "Overview"},
+		{ProjTabReadme, "README"},
 		{ProjTabFiles, "Arquivos"},
 		{ProjTabCommands, fmt.Sprintf("Comandos (%d)", len(pv.allCommands()))},
 		{ProjTabLinks, fmt.Sprintf("Links (%d)", len(p.Links))},
@@ -562,7 +728,7 @@ func (pv *ProjectView) View(styles Styles, focused bool) string {
 			tabParts = append(tabParts, styles.SubTabIdle.Render(tb.label))
 		}
 	}
-	subTabBar := strings.Join(tabParts, "   ") + "   " + styles.ItemMuted.Render("[m] alternar")
+	subTabBar := strings.Join(tabParts, "  ") + "  " + styles.ItemMuted.Render("[m]")
 	sep := styles.Divider.Render(strings.Repeat("─", innerW))
 
 	bodyH := max(3, innerH-5)
@@ -570,6 +736,8 @@ func (pv *ProjectView) View(styles Styles, focused bool) string {
 	switch pv.tab {
 	case ProjTabOverview:
 		body = pv.renderOverview(styles, innerW, bodyH)
+	case ProjTabReadme:
+		body = pv.renderReadmeView(styles, innerW, bodyH)
 	case ProjTabFiles:
 		body = pv.renderFiles(styles, innerW, bodyH)
 	case ProjTabCommands:
@@ -587,6 +755,21 @@ func (pv *ProjectView) View(styles Styles, focused bool) string {
 	}, "\n")
 
 	return box.Width(pv.width).Height(pv.height).Render(content)
+}
+
+func (pv *ProjectView) renderReadmeView(styles Styles, w, h int) string {
+	if !pv.runtime.Exists {
+		return styles.ToastErr.Render("Diretório do projeto não encontrado no disco.")
+	}
+	if pv.readmePath == "" {
+		return lipgloss.JoinVertical(lipgloss.Left,
+			styles.ItemMuted.Render("Nenhum README.md encontrado na raiz deste projeto."),
+			"",
+			styles.KeyHint.Render("[a] Criar README.md na raiz · [m] próxima aba"),
+		)
+	}
+	hdr := styles.BadgeNote.Render(filepath.Base(pv.readmePath)) + "  " + styles.ItemMuted.Render("j/k rolar · o abrir externo · m aba")
+	return Truncate(hdr, w) + "\n" + pv.readmeVP.View()
 }
 
 func (pv *ProjectView) renderOverview(styles Styles, w, h int) string {
@@ -622,6 +805,8 @@ func (pv *ProjectView) renderOverview(styles Styles, w, h int) string {
 
 		var text string
 		switch row.kind {
+		case ovReadme:
+			text = fmt.Sprintf("%s◫ %s", prefix, row.label)
 		case ovCommand:
 			modeTag := "[panel]"
 			if row.cmd.Mode == domain.CommandModeDetached {
@@ -639,6 +824,8 @@ func (pv *ProjectView) renderOverview(styles Styles, w, h int) string {
 			lines = append(lines, styles.ItemSelected.Width(w).Render(text))
 		} else {
 			switch row.kind {
+			case ovReadme:
+				lines = append(lines, styles.BadgeNote.Render(text))
 			case ovLink:
 				lines = append(lines, styles.BadgeLink.Render(text))
 			case ovNote:

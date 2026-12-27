@@ -24,6 +24,7 @@ const (
 	ModalAddCommand
 	ModalAddLink
 	ModalLinkRelation
+	ModalTreeDepth
 	ModalHelp
 	ModalConfirm
 )

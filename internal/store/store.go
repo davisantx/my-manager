@@ -123,6 +123,22 @@ func DefaultConfig() domain.WorkspaceConfig {
 
 	cmds = append(cmds,
 		domain.Command{
+			ID:          "open-vscode",
+			Name:        "Abrir no VS Code",
+			Run:         "code {{dir}} {{path}}",
+			Mode:        domain.CommandModeDetached,
+			Scope:       domain.ScopeAny,
+			Description: "Abre o diretório e o item selecionado no VS Code",
+		},
+		domain.Command{
+			ID:          "project-tree",
+			Name:        "Árvore de Arquivos (tree -L 3)",
+			Run:         "tree -L 3 -I '.git|node_modules|vendor|target|.venv|__pycache__|dist|build' {{dir}}",
+			Mode:        domain.CommandModePanel,
+			Scope:       domain.ScopeProject,
+			Description: "Exibe a árvore de arquivos do projeto com tree -L no painel embutido",
+		},
+		domain.Command{
 			ID:          "git-status",
 			Name:        "Git Status",
 			Run:         "git status -sb",

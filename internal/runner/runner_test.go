@@ -2,11 +2,14 @@ package runner
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/logging"
 )
 
 func TestExpandCommandQuotesSpaces(t *testing.T) {
@@ -77,4 +80,33 @@ func TestStartPanelCancelStopsProcessGroup(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("cancellation took too long: %v", time.Since(start))
 	}
+}
+
+func TestRunDetachedLogsFailureStderr(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "logs.txt")
+	if _, err := logging.Init(logPath, false); err != nil {
+		t.Fatal(err)
+	}
+	defer logging.Close()
+
+	err := RunDetached(domain.Command{
+		Name: "Fail Cmd",
+		Run:  "echo boom-err >&2; exit 2",
+		Mode: domain.CommandModeDetached,
+	}, ContextVars{Dir: tmp})
+	if err != nil {
+		t.Fatalf("RunDetached start failed: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, _ := os.ReadFile(logPath)
+		if strings.Contains(string(raw), "boom-err") {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	raw, _ := os.ReadFile(logPath)
+	t.Fatalf("expected detached failure stderr in logs.txt, got:\n%s", string(raw))
 }

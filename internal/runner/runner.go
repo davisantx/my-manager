@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/logging"
 	"github.com/davisantx/my-manager/internal/store"
 )
 
@@ -43,8 +44,11 @@ func RunDetached(spec domain.Command, vars ContextVars) error {
 		return errors.New("comando vazio")
 	}
 
+	workDir := resolveWorkDir(spec.WorkDir, vars)
+	logging.Info("running detached command", "name", spec.Name, "cmd", expanded, "dir", workDir)
+
 	cmd := exec.Command("sh", "-c", expanded)
-	cmd.Dir = resolveWorkDir(spec.WorkDir, vars)
+	cmd.Dir = workDir
 	cmd.Env = append(os.Environ(), vars.EnvVars()...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
@@ -52,6 +56,13 @@ func RunDetached(spec domain.Command, vars ContextVars) error {
 	if err == nil {
 		cmd.Stdin = devNull
 		cmd.Stdout = devNull
+	}
+
+	// Capture stderr through a pipe so startup/CLI errors are logged to logs.txt without holding the log FD open.
+	errReader, errWriter, pipeErr := os.Pipe()
+	if pipeErr == nil {
+		cmd.Stderr = errWriter
+	} else if devNull != nil {
 		cmd.Stderr = devNull
 	}
 
@@ -59,15 +70,36 @@ func RunDetached(spec domain.Command, vars ContextVars) error {
 		if devNull != nil {
 			_ = devNull.Close()
 		}
+		if pipeErr == nil {
+			_ = errReader.Close()
+			_ = errWriter.Close()
+		}
+		logging.Error("failed to start detached command", "name", spec.Name, "cmd", expanded, "dir", workDir, "err", err)
 		return fmt.Errorf("falha ao iniciar comando %q: %w", spec.Name, err)
 	}
 	if devNull != nil {
 		_ = devNull.Close()
 	}
+	if pipeErr == nil {
+		_ = errWriter.Close()
+	}
 
-	// Reap the detached process asynchronously to avoid zombies.
+	// Drain stderr (capped to 16KB) and reap the detached process asynchronously.
 	go func() {
-		_ = cmd.Wait()
+		var stderrText string
+		if pipeErr == nil {
+			defer errReader.Close()
+			const maxStderr = 16 * 1024
+			data, _ := io.ReadAll(io.LimitReader(errReader, maxStderr))
+			_, _ = io.Copy(io.Discard, errReader)
+			stderrText = strings.TrimSpace(string(data))
+		}
+		waitErr := cmd.Wait()
+		if waitErr != nil {
+			logging.Error("detached command exited with error", "name", spec.Name, "cmd", expanded, "dir", workDir, "err", waitErr, "stderr", stderrText)
+		} else if stderrText != "" && logging.IsDebug() {
+			logging.Debug("detached command stderr", "name", spec.Name, "cmd", expanded, "stderr", stderrText)
+		}
 	}()
 	return nil
 }
@@ -124,10 +156,12 @@ func StartPanel(parent context.Context, runID string, spec domain.Command, vars 
 	}
 
 	started := time.Now()
+	logging.Info("starting panel command", "run_id", runID, "name", spec.Name, "cmd", expanded, "dir", workDir)
 	if err := cmd.Start(); err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
 		cancel()
+		logging.Error("failed to start panel command", "run_id", runID, "name", spec.Name, "cmd", expanded, "err", err)
 		return nil, fmt.Errorf("falha ao iniciar %q: %w", expanded, err)
 	}
 	// Close parent's write end so pr receives EOF once command (and children) exit.
@@ -193,12 +227,19 @@ func StartPanel(parent context.Context, runID string, spec domain.Command, vars 
 			waitErr = context.Canceled
 		}
 
+		dur := time.Since(started)
+		if waitErr != nil {
+			logging.Warn("panel command finished with error", "run_id", runID, "name", spec.Name, "exit_code", exitCode, "duration", dur.Round(time.Millisecond), "err", waitErr)
+		} else {
+			logging.Info("panel command finished", "run_id", runID, "name", spec.Name, "exit_code", exitCode, "duration", dur.Round(time.Millisecond))
+		}
+
 		events <- PanelEvent{
 			RunID:    runID,
 			Done:     true,
 			ExitCode: exitCode,
 			Err:      waitErr,
-			Duration: time.Since(started),
+			Duration: dur,
 		}
 	}()
 

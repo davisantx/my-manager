@@ -59,4 +59,9 @@ func TestInspectProjectListDirAndPreview(t *testing.T) {
 	if err != nil || !isBin2 {
 		t.Fatalf("expected binary file detection, bin=%v err=%v", isBin2, err)
 	}
+
+	readmePath := FindReadme(tmp)
+	if readmePath != filepath.Join(tmp, "README.md") {
+		t.Fatalf("expected README.md path, got %q", readmePath)
+	}
 }

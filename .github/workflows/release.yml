@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -60,6 +62,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "my-manager ${GITHUB_REF_NAME}" \
-            --generate-notes
+          TAG_NOTES="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
+          if [ -n "${TAG_NOTES}" ]; then
+            gh release create "${GITHUB_REF_NAME}" dist/* \
+              --title "my-manager ${GITHUB_REF_NAME}" \
+              --notes "${TAG_NOTES}" \
+              --generate-notes
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* \
+              --title "my-manager ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

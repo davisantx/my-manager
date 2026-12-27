@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/davisantx/my-manager/internal/domain"
+	"github.com/davisantx/my-manager/internal/logging"
 	"github.com/davisantx/my-manager/internal/notes"
 	"github.com/davisantx/my-manager/internal/runner"
 	"github.com/davisantx/my-manager/internal/store"
@@ -45,6 +46,9 @@ func TestAppNavigationGraphEditAndPanelCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(projDir, "go.mod"), []byte("module demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "README.md"), []byte("# Demo Proj\n\nDocumentação do projeto.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	noteA, err := notes.CreateNote(notesDir, "arquitetura.md", "Arquitetura")
@@ -150,9 +154,17 @@ func TestAppNavigationGraphEditAndPanelCommand(t *testing.T) {
 	// 6. Test unified contextual verbs across Projects, Notes and Graph.
 	app.Update(keyMsg("1"))
 	app.focus = FocusMain
-	// 'm' cycles Project sub-tabs: Overview -> Arquivos -> Comandos -> Links.
+	// 'm' cycles Project sub-tabs: Overview -> README -> Arquivos -> Comandos -> Links.
 	if app.projectView.tab != ProjTabOverview {
 		t.Fatalf("expected ProjTabOverview initially")
+	}
+	app.Update(keyMsg("m"))
+	if app.projectView.tab != ProjTabReadme {
+		t.Fatalf("expected 'm' to switch to ProjTabReadme")
+	}
+	readmeView := app.View().Content
+	if !strings.Contains(readmeView, "README.md") || !strings.Contains(readmeView, "Documentação") {
+		t.Fatalf("expected rendered README.md content in README sub-tab, got:\n%s", app.projectView.readmeVP.GetContent())
 	}
 	app.Update(keyMsg("m"))
 	if app.projectView.tab != ProjTabFiles {
@@ -341,6 +353,88 @@ func TestAddProjectAndNoteSourceAutoNamePlaceholder(t *testing.T) {
 	app.handleModalSubmit(res)
 	if len(st.Config.Projects) != 1 || st.Config.Projects[0].Name != "cool-repo" {
 		t.Fatalf("expected auto-named project 'cool-repo', got %+v", st.Config.Projects)
+	}
+}
+
+func TestTreeDepthModalExecutesInOutputPanel(t *testing.T) {
+	tmp := t.TempDir()
+	projDir := filepath.Join(tmp, "tree-demo")
+	_ = os.MkdirAll(filepath.Join(projDir, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(projDir, "sub", "hello.txt"), []byte("hi"), 0o644)
+
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.AddProject(domain.Project{Name: "TreeDemo", Path: projDir})
+
+	app := NewApp(st)
+	app.openTreeDepthModal()
+	if !app.modal.Active() || app.modal.Kind != ModalTreeDepth {
+		t.Fatalf("expected ModalTreeDepth active")
+	}
+	app.modal.fields[0].input.SetValue("2")
+	res := app.modal.submitForm()
+	app.handleModalSubmit(res)
+
+	if app.modal.Active() {
+		t.Fatalf("expected modal closed after valid depth")
+	}
+	if !app.outputPanel.Visible {
+		t.Fatalf("expected output panel visible after running tree -L")
+	}
+	run := app.outputPanel.CurrentRun()
+	if run == nil || run.Session == nil {
+		t.Fatalf("expected active tree run session")
+	}
+	for ev := range run.Session.Events {
+		app.Update(panelEventMsg{event: ev, session: nil})
+	}
+	if !strings.Contains(run.Command, "tree -L 2") {
+		t.Fatalf("expected tree -L 2 command, got %q", run.Command)
+	}
+}
+
+func TestCommandPaletteIncludesAndViewsLogs(t *testing.T) {
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "logs.txt")
+	if _, err := logging.Init(logPath, false); err != nil {
+		t.Fatal(err)
+	}
+	defer logging.Close()
+	logging.Info("marker-log-entry", "ok", true)
+
+	st, _, err := store.Load(filepath.Join(tmp, "workspace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(st)
+	app.openCommandPalette()
+
+	var foundView, foundOpen bool
+	for _, it := range app.modal.allItems {
+		if it.ID == "act:view-logs" {
+			foundView = true
+		}
+		if it.ID == "act:open-logs" {
+			foundOpen = true
+		}
+	}
+	if !foundView || !foundOpen {
+		t.Fatalf("expected log actions in command palette: view=%v open=%v", foundView, foundOpen)
+	}
+
+	app.modal.Close()
+	app.dispatchActionID("act:view-logs")
+	run := app.outputPanel.CurrentRun()
+	if run == nil || run.Session == nil {
+		t.Fatalf("expected logs panel session")
+	}
+	for ev := range run.Session.Events {
+		app.Update(panelEventMsg{event: ev, session: nil})
+	}
+	if !strings.Contains(run.Output.String(), "marker-log-entry") {
+		t.Fatalf("expected log entry inside Output Panel, got:\n%s", run.Output.String())
 	}
 }
 

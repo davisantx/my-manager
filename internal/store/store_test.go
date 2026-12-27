@@ -25,6 +25,18 @@ func TestLoadCreatesDefaultAndRoundTrips(t *testing.T) {
 	if len(s.Config.GlobalCommands) == 0 {
 		t.Fatalf("expected default global commands")
 	}
+	var hasVSCode, hasTree bool
+	for _, c := range s.Config.GlobalCommands {
+		if c.ID == "open-vscode" {
+			hasVSCode = true
+		}
+		if c.ID == "project-tree" {
+			hasTree = true
+		}
+	}
+	if !hasVSCode || !hasTree {
+		t.Fatalf("expected default global commands open-vscode (%v) and project-tree (%v)", hasVSCode, hasTree)
+	}
 
 	proj, err := s.AddProject(domain.Project{
 		Name:        "My Manager",

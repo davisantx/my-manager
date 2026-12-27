@@ -25,16 +25,23 @@ go build -o ./bin/my ./cmd/my
 ### Flags úteis
 
 ```bash
-my --init                        # cria ~/.config/my-manager/workspace.yaml e mostra o caminho
+my --init                        # cria ~/.config/my-manager/workspace.yaml e mostra caminhos
 my --config ./workspace.yaml     # abre com um workspace específico
+my --log ./logs.txt              # caminho customizado para o arquivo de log (padrão: ~/.config/my-manager/logs.txt)
+my --debug                       # habilita logs detalhados (nível DEBUG) em logs.txt
 my --version                     # exibe a versão
 ```
+
+### Logs de diagnóstico
+
+Todos os eventos importantes, erros de UI, panics e `stderr` de comandos `detached` que falharem são gravados em **`~/.config/my-manager/logs.txt`** (com rotação automática para `logs.txt.old` ao atingir 2 MB). Pela paleta **`Ctrl+P`**, você pode escolher **`Ver logs.txt (Output Panel)`** ou **`Abrir logs.txt no editor`**.
 
 ## Recursos Principais
 
 - **Projetos (`1`)**:
   - Referencia diretórios locais com detecção automática de branch Git (e status dirty `*`) e stack (`Go`, `Node`, `Rust`, `Python`, etc.).
-  - Sub-abas **`Overview`**, **`Arquivos`** (explorador local com preview seguro de texto/código e vínculo rápido de `.md`), **`Comandos`** e **`Links`**.
+  - Sub-abas **`Overview`**, **`README`** (leitor embutido de `README.md` renderizado em Markdown via Glamour v2), **`Arquivos`** (explorador local com preview Markdown/texto e vínculo rápido de `.md`), **`Comandos`** e **`Links`**.
+  - Comandos padrão prontos para uso: **Abrir no Zed** (`zed --new`), **Abrir no VS Code** (`code`), **Árvore de Arquivos (`tree -L 3`)** (e opção com profundidade `-L` customizada via `Ctrl+P`), **Git Status**, **Git Log** e **Listar Diretório**.
 - **Notas (`2`)**:
   - **Árvore estilo Obsidian** na sidebar: pastas/arquivos referenciados + árvore expansível de **Relações** (`Links Outgoing`, `Backlinks` e `Projetos`) com detecção de ciclos (`f` para ocultar/exibir).
   - **Preview Markdown** estilizado (`Glamour v2`), **Editor rápido embutido** (`e` / `Ctrl+S` salva direto no `.md` e atualiza o grafo) e abertura instantânea no **Zed / `$EDITOR`** (`o`).
@@ -57,7 +64,7 @@ Os mesmos **6 verbos** (`a`, `d`, `e`, `o`, `m`, `f`) funcionam de forma consist
 | **`d`** | Remover referência do projeto / comando / link | Remover fonte de notas / link / comando | — | — |
 | **`e`** | Editar metadados do projeto | Editar nota no editor embutido (`Ctrl+S` salva, `Esc` sai) | — | — |
 | **`o`** | Abrir externo (Zed no projeto/arquivo, ou link no navegador) | Abrir externo (Zed na nota, ou link no navegador) | Abrir nó focado no Zed | — |
-| **`m` / `M`** | Alternar sub-aba (`Overview → Arquivos → Comandos → Links`) | Alternar modo (`Preview ↔ Metadados`) | Alternar modo (`Global ↔ Local`) | Alternar tamanho (`Normal ↔ Expandido`) |
+| **`m` / `M`** | Alternar sub-aba (`Overview → README → Arquivos → Comandos → Links`) | Alternar modo (`Preview ↔ Metadados`) | Alternar modo (`Global ↔ Local`) | Alternar tamanho (`Normal ↔ Expandido`) |
 | **`f`** | Em Arquivos: alternar arquivos ocultos | Na Sidebar: alternar árvore de Relações | Alternar Projetos no grafo | — |
 
 ### Navegação Global

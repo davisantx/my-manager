@@ -29,7 +29,7 @@ func HelpSections() [][2]string {
 		{"d", "Remover item selecionado (apenas referência/metadado)"},
 		{"e", "Editar (projeto em Projetos · nota na TUI com Ctrl+S / Esc)"},
 		{"o", "Abrir externo (Zed no projeto/arquivo/nota/nó, ou link no browser)"},
-		{"m / M", "Alternar modo/sub-aba (Projetos · Preview/Meta · Global/Local · Output)"},
+		{"m / M", "Alternar modo/sub-aba (Overview·README·Arq·Cmd·Links / Preview·Meta / Local)"},
 		{"f", "Filtro da view (ocultos em Arquivos · Relações em Notas · Projetos no Grafo)"},
 		{"[ / ]", "Histórico anterior / próximo (navegação ou execuções do Output)"},
 		{"/  ·  Ctrl+P", "Busca global · Paleta de comandos"},
